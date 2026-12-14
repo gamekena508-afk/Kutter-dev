@@ -4,6 +4,33 @@
 
 Kutter é um harness experimental de inteligência artificial com interface web local, configuração personalizável, sessões, projetos, agentes, prompts, Skills, memória e Inspector. O código original do Kutter está sob licença MIT.
 
+## Interface
+
+![Interface web do Kutter V07 com Inspector e seleção de modelos](docs/screenshots/interface.png)
+
+Capturas reais da edição pública, executada em ambiente isolado com perfil e provedor de teste. Nenhum dado pessoal ou inferência externa foi utilizado.
+
+<details>
+<summary>Mais capturas da interface</summary>
+
+### Configuração inicial
+
+![Assistente de configuração](docs/screenshots/onboarding.png)
+
+### Pesquisa universal
+
+![Paleta de comandos](docs/screenshots/pesquisa.png)
+
+### Gerenciamento de agentes
+
+![Perfis de agentes](docs/screenshots/agentes.png)
+
+### Configurações
+
+![Configurações de perfil](docs/screenshots/configuracoes.png)
+
+</details>
+
 ## Instalação
 
 Requisitos: Node.js 24.x, npm 11+, Git. A edição de desenvolvimento foi testada no Windows. Não é necessário compilar Rust nem instalar um executável nativo.
