@@ -1,0 +1,16 @@
+[package]
+name = "kutter-desktop"
+version = "0.1.0"
+description = "Kutter independent desktop shell"
+authors = ["Kutter Harness contributors"]
+edition = "2021"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2.5.1", features = [] }
+
+[dependencies]
+tauri = { version = "2.10.3", features = [] }
+tauri-plugin-dialog = "2.4.2"
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.148"

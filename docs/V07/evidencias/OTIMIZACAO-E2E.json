@@ -1,0 +1,25 @@
+{
+  "scope": "isolated real Kutter HTTP gateway with synthetic local provider",
+  "requests": 11,
+  "modelCalls": 1,
+  "optimization": {
+    "baselineEstimatedTokens": 26716,
+    "estimatedTokens": 5595,
+    "stablePrefixSha256": "9b9b4efa93b53b993faa59eaefa68f897a12e2111f4dde993dec202b7b5cfd62",
+    "stablePrefixChars": 811,
+    "omittedHistory": 16,
+    "omittedMemories": 0,
+    "duplicates": 0,
+    "historyBudgetChars": 24000,
+    "historyChars": 21245,
+    "recalledHistory": 0,
+    "recallChars": 0
+  },
+  "usage": {
+    "input_tokens": 9000,
+    "output_tokens": 2,
+    "cache_tokens": 7500,
+    "ttft_ms": 7
+  },
+  "providerNativeCache": "simulated API metadata; no paid or real upstream inference"
+}

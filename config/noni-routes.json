@@ -1,0 +1,5 @@
+{
+  "schemaVersion": 1,
+  "description": "Empty by default. Live models are discovered from the configured local router. Optional user catalog is external to source.",
+  "providers": []
+}

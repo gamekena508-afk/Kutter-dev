@@ -1,0 +1,51 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {PluginRegistry} from '../src/index.mjs';
+
+const create=()=>mkdtempSync(join(tmpdir(),'kutter-plugin-'));
+const manifest=(id='fixture')=>({apiVersion:1,id,version:'1.0.0',license:'MIT',capabilities:['event:receive'],description:'Approved in-memory test extension'});
+test('M18: opt-in plugin install, activate, receive, disable and persist disabled state',async()=>{
+ const root=create(),seen=[];let disposed=false;
+ const factory=async()=>({onEvent:async e=>{seen.push(e);return true;},dispose:async()=>{disposed=true;}});
+ let db=new PluginRegistry(join(root,'plugins.sqlite'),{factories:new Map([['fixture',factory]])});
+ assert.throws(()=>db.install(manifest()),/approval/);
+ assert.equal(db.install(manifest(),{operatorApproved:true}).state,'disabled');
+ await assert.rejects(db.enable('fixture',{operatorApproved:true,grants:[]}),/exceed grants/);
+ await assert.rejects(db.enable('fixture',{grants:['event:receive']}),/approval/);
+ assert.equal((await db.enable('fixture',{operatorApproved:true,grants:['event:receive']})).state,'enabled');
+ assert.deepEqual(await db.emit({type:'fixture:hello',payload:{value:1}}),[{id:'fixture',ok:true}]);
+ assert.equal(seen[0].payload.value,1);
+ assert.equal((await db.disable('fixture')).state,'disabled');
+ assert.equal(disposed,true);
+ assert.deepEqual(await db.emit({type:'fixture:hello'}),[]);
+ await db.close();
+ db=new PluginRegistry(join(root,'plugins.sqlite'),{factories:new Map([['fixture',factory]])});
+ assert.equal(db.get('fixture').state,'disabled');
+ assert.deepEqual(db.audit().map(x=>x.kind),['installed','enabled','disabled']);
+ await db.close();
+});
+test('M18: crash quarantines handler and prevents automatic retry',async()=>{
+ const root=create();
+ const db=new PluginRegistry(join(root,'state.sqlite'),{factories:new Map([['fixture',async()=>({onEvent:()=>{throw Error('boom');},dispose:()=>{}})]])});
+ db.install(manifest(),{operatorApproved:true});
+ await db.enable('fixture',{operatorApproved:true,grants:['event:receive']});
+ assert.equal((await db.emit({type:'test'}))[0].ok,false);
+ assert.equal(db.get('fixture').state,'quarantined');
+ await assert.rejects(db.enable('fixture',{operatorApproved:true,grants:['event:receive']}),/quarantined/);
+ await db.close();
+});
+test('M18: permissions and schemas fail closed; event never accepts secret-looking payloads',async()=>{
+ const root=create();
+ const db=new PluginRegistry(join(root,'state.sqlite'),{factories:new Map([['fixture',async()=>({onEvent:async()=>true,dispose:()=>{}})]])});
+ assert.throws(()=>db.install({...manifest(),capabilities:['shell:run']},{operatorApproved:true}),/Unsupported/);
+ assert.throws(()=>db.install({...manifest(),entry:'../../secrets.js'},{operatorApproved:true}),/Unknown/);
+ assert.throws(()=>db.install({...manifest(),version:'latest'},{operatorApproved:true}),/Invalid/);
+ db.install(manifest(),{operatorApproved:true});
+ await db.enable('fixture',{operatorApproved:true,grants:['event:receive']});
+ await assert.rejects(db.emit({type:'fixture',payload:{api_key:'abc'}}),/sensitive/);
+ assert.equal(db.get('fixture').state,'enabled');
+ await db.close();
+});

@@ -1,0 +1,150 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://kutter.local/schema/config/v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "storage",
+    "transport",
+    "engine",
+    "models",
+    "permissions",
+    "memory",
+    "telemetry",
+    "limits"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "storage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "dataDir"
+      ],
+      "properties": {
+        "dataDir": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "transport": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "authenticated"
+      ],
+      "properties": {
+        "kind": {
+          "const": "private-ipc"
+        },
+        "authenticated": {
+          "const": true
+        }
+      }
+    },
+    "engine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "primary",
+        "autoStart"
+      ],
+      "properties": {
+        "primary": {
+          "const": "opencode"
+        },
+        "autoStart": {
+          "const": false
+        }
+      }
+    },
+    "models": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "baseUrl",
+        "autoConnect",
+        "paidInference"
+      ],
+      "properties": {
+        "source": {
+          "const": "noni"
+        },
+        "baseUrl": {
+          "type": "string",
+          "pattern": "^http://127\\.0\\.0\\.1:[0-9]{1,5}$"
+        },
+        "autoConnect": {
+          "const": false
+        },
+        "paidInference": {
+          "const": false
+        }
+      }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "default",
+        "allowShell"
+      ],
+      "properties": {
+        "default": {
+          "const": "ask"
+        },
+        "allowShell": {
+          "const": false
+        }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "indexLegacy",
+        "autoPromote"
+      ],
+      "properties": {
+        "indexLegacy": {
+          "const": false
+        },
+        "autoPromote": {
+          "const": false
+        }
+      }
+    },
+    "telemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "external"
+      ],
+      "properties": {
+        "external": {
+          "const": false
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "concurrentJobs"
+      ],
+      "properties": {
+        "concurrentJobs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4
+        }
+      }
+    }
+  }
+}

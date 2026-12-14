@@ -1,0 +1,184 @@
+{
+  "schemaVersion": 1,
+  "description": "Synthetic catalog fixture; no live route or account is represented.",
+  "providers": [
+    {
+      "id": "cf",
+      "label": "Fixture cf",
+      "models": [
+        {
+          "id": "cf/@cf/qwen/qwen2.5-coder-32b-instruct",
+          "label": "Test model 0",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        }
+      ]
+    },
+    {
+      "id": "cx",
+      "label": "Fixture cx",
+      "models": [
+        {
+          "id": "cx/demo-reasoning",
+          "label": "Test model 0",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "cx/demo-reasoning-review",
+          "label": "Test model 1",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "cx/demo-standard",
+          "label": "Test model 2",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "cx/demo-standard-review",
+          "label": "Test model 3",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        }
+      ]
+    },
+    {
+      "id": "gemini",
+      "label": "Fixture gemini",
+      "models": [
+        {
+          "id": "gemini/fixture-0",
+          "label": "Test model 0",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        }
+      ]
+    },
+    {
+      "id": "alias",
+      "label": "Fixture alias",
+      "models": [
+        {
+          "id": "alias/fixture-0",
+          "label": "Test model 0",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        }
+      ]
+    },
+    {
+      "id": "groq",
+      "label": "Fixture groq",
+      "models": [
+        {
+          "id": "groq/fixture-0",
+          "label": "Test model 0",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "groq/fixture-1",
+          "label": "Test model 1",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "groq/fixture-2",
+          "label": "Test model 2",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        }
+      ]
+    },
+    {
+      "id": "nvidia",
+      "label": "Fixture nvidia",
+      "models": [
+        {
+          "id": "nvidia/fixture-0",
+          "label": "Test model 0",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "nvidia/fixture-1",
+          "label": "Test model 1",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "nvidia/fixture-2",
+          "label": "Test model 2",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "nvidia/fixture-3",
+          "label": "Test model 3",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "nvidia/fixture-4",
+          "label": "Test model 4",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "nvidia/fixture-5",
+          "label": "Test model 5",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        }
+      ]
+    },
+    {
+      "id": "openrouter",
+      "label": "Fixture openrouter",
+      "models": [
+        {
+          "id": "openrouter/nvidia/nemotron-3.5-lightning:free",
+          "label": "Test model 0",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        }
+      ]
+    }
+  ]
+}

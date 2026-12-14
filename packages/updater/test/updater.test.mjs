@@ -1,0 +1,44 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {generateKeyPairSync,sign,createHash} from 'node:crypto';
+import {mkdtempSync,writeFileSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {SignedUpdateGuard,DataSnapshot,releaseSignaturePayload} from '../src/index.mjs';
+const root=()=>mkdtempSync(join(tmpdir(),'kutter-update-'));
+const sha=x=>createHash('sha256').update(x).digest('hex');
+const keys=generateKeyPairSync('ed25519');
+const guard=new SignedUpdateGuard({publicKeyPem:keys.publicKey.export({type:'spki',format:'pem'})});
+const artifact=Buffer.from('synthetic-not-executable-installer');
+const create=()=>{const m={version:'0.1.2',channel:'stable',platform:'windows-x64',url:'https://updates.example.invalid/kutter.bundle',sha256:sha(artifact),size:artifact.length};
+ return {...m,signature:sign(null,Buffer.from(releaseSignaturePayload(m)),keys.privateKey).toString('base64')};};
+test('M21: verifies authentic signed update but rejects tampered or non-HTTPS manifests',()=>{
+ const m=create();assert.equal(guard.verify(m).verified,true);
+ assert.throws(()=>guard.verify({...m,size:m.size+1}),/signature verification failed/);
+ assert.throws(()=>guard.verify({...m,url:'http://127.0.0.1/payload'}),/HTTPS/);
+ assert.throws(()=>new SignedUpdateGuard({publicKeyPem:''}),/trusted public/);
+});
+test('M21: staging validates hash and never installs/executes; approval required',async()=>{
+ const dir=root(),m=create();
+ await assert.rejects(guard.stage(m,{targetDir:dir}),/approval/);
+ let requested=0;
+ const fetchFn=async()=>{requested++;return {ok:true,arrayBuffer:async()=>artifact};};
+ const outcome=await guard.stage(m,{targetDir:dir,operatorApproved:true,fetchFn});
+ assert.equal(requested,1);
+ assert.equal(outcome.applied,false);
+ assert.equal(sha(readFileSync(outcome.staged)),m.sha256);
+ await assert.rejects(guard.stage({...m,sha256:sha('different')},{targetDir:dir,operatorApproved:true,fetchFn}),/signature/);
+});
+test('M21: offline backup/restore archives previous state rather than deleting it',async()=>{
+ const dir=root(),data=join(dir,'data'),archive=join(dir,'archive');
+ const {mkdirSync}=await import('node:fs');mkdirSync(data);
+ const file=join(data,'memory.sqlite');writeFileSync(file,'known DB fixture');
+ const svc=new DataSnapshot({dataDir:data,archiveDir:archive});
+ await assert.rejects(svc.backup('memory.sqlite',{jobsRunning:1,operatorApproved:true}),/Stop active/);
+ const snapshot=await svc.backup('memory.sqlite',{operatorApproved:true});
+ writeFileSync(file,'changed DB fixture');
+ const result=await svc.restore(snapshot,{operatorApproved:true});
+ assert.equal(result.restored,true);
+ assert.equal(readFileSync(file,'utf8'),'known DB fixture');
+ assert.equal(readFileSync(result.priorDataArchivedAt,'utf8'),'changed DB fixture');
+});

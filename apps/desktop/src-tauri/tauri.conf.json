@@ -1,0 +1,9 @@
+{
+  "$schema":"https://schema.tauri.app/config/2",
+  "productName":"Kutter",
+  "version":"0.1.0",
+  "identifier":"dev.kutter.harness",
+  "build":{"beforeDevCommand":"npm run dev","devUrl":"http://127.0.0.1:1420","beforeBuildCommand":"npm run build","frontendDist":"../dist"},
+  "app":{"withGlobalTauri":false,"windows":[{"title":"Kutter · Harness","width":1220,"height":820,"minWidth":850,"minHeight":580,"backgroundColor":"#171519"}],"security":{"csp":"default-src 'self' http://127.0.0.1:1420; img-src 'self' data: asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost http://127.0.0.1:1420; script-src 'self'"}},
+  "bundle":{"active":false,"targets":["nsis"],"shortDescription":"Kutter Harness (development)","category":"DeveloperTool"}
+}

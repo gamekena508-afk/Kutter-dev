@@ -1,0 +1,68 @@
+{
+  "schemaVersion": 2,
+  "onboardingCompleted": true,
+  "onboardingMode": "auto",
+  "profile": {
+    "userName": "Usuário",
+    "assistantName": "Kutter",
+    "language": "pt-BR",
+    "theme": "system",
+    "communicationStyle": "Objetivo e transparente.",
+    "personalInstructions": "",
+    "autonomyLevel": "ask"
+  },
+  "projects": [],
+  "providers": [
+    {
+      "id": "local-router",
+      "name": "Router Local Compatível",
+      "kind": "openai-compatible",
+      "baseUrl": "http://127.0.0.1:20127",
+      "enabled": true,
+      "secretRef": "",
+      "defaultModel": ""
+    },
+    {
+      "id": "ollama",
+      "name": "Ollama Local",
+      "kind": "ollama",
+      "baseUrl": "http://127.0.0.1:11434",
+      "enabled": true,
+      "secretRef": "",
+      "defaultModel": ""
+    }
+  ],
+  "models": {
+    "defaultModel": "",
+    "showExperimental": false,
+    "activePlanId": "balanced",
+    "plans": [
+      {
+        "id": "balanced",
+        "name": "Híbrido Equilibrado",
+        "roles": {
+          "orchestrator": "",
+          "executor": "",
+          "reviewer": "",
+          "vision": "",
+          "research": "",
+          "fallback": ""
+        }
+      }
+    ]
+  },
+  "agents": [],
+  "permissions": {
+    "defaultMode": "orchestrate",
+    "defaultPermission": "ask",
+    "allowShell": false
+  },
+  "memory": {
+    "defaultScope": "project",
+    "shareGlobalWithProjects": false
+  },
+  "ui": {
+    "compactComposer": true,
+    "showTokenEstimate": true
+  }
+}

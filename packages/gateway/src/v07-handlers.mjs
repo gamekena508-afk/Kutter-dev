@@ -1,0 +1,431 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readFile, readdir, realpath, stat, writeFile, copyFile } from 'node:fs/promises';
+import { dirname, extname, join, relative, resolve } from 'node:path';
+import { CentralConfigStore, discoverLocalServices, testProviderEndpoint } from '../../config/src/store.mjs';
+import { ToolPolicy } from './engine.mjs';
+import { projectKey, redact } from '../../inspector/src/index.mjs';
+
+const ALLOWED_TEXT_EXT = new Set([
+  '.txt', '.md', '.json', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.css', '.html', '.htm',
+  '.py', '.lua', '.rs', '.go', '.java', '.c', '.cpp', '.h', '.cs', '.rb', '.php', '.sh', '.ps1',
+  '.yml', '.yaml', '.toml', '.xml', '.sql', '.csv', '.ini', '.cfg', '.log'
+]);
+const ALLOWED_IMAGE_MIME = new Map([
+  ['image/png', '.png'],
+  ['image/jpeg', '.jpg'],
+  ['image/webp', '.webp']
+]);
+const MAX_UPLOAD_BYTES = 4 * 1024 * 1024;
+const SKIP_DIRS = new Set(['.git', 'node_modules', 'dist', 'target', '.vite', '.kutter-quarantine', 'backups', 'secrets', 'credentials']);
+
+function safeFileName(name) {
+  const base = String(name || 'anexo').replace(/^.*[\\/]/, '').replace(/[^A-Za-z0-9._ -]/g, '_').trim();
+  return (base || 'anexo').slice(0, 120);
+}
+
+/**
+ * Lightweight local PDF text extractor for uncompressed/plain streams and metadata.
+ * Reports honestly when a PDF uses compressed object streams or scanned images.
+ */
+function extractBasicPdfInfo(buffer) {
+  const latin = buffer.toString('latin1');
+  const pageMatches = latin.match(/\/Type\s*\/Page\b/g);
+  const pageCount = pageMatches ? pageMatches.length : null;
+  const chunks = [];
+  const regex = /\(([^()\\]{2,200})\)\s*Tj/g;
+  let m;
+  while ((m = regex.exec(latin)) !== null && chunks.length < 250) {
+    const cleaned = m[1].replace(/[^\x20-\x7E\xA0-\xFF]/g, ' ').trim();
+    if (cleaned.length >= 2) chunks.push(cleaned);
+  }
+  const text = chunks.join(' ').slice(0, 12000);
+  return {
+    pageCount,
+    extractedText: text,
+    extractionNote: text
+      ? 'Texto extraído localmente de blocos legíveis do PDF.'
+      : 'PDF validado localmente; conteúdo comprimido ou baseado em imagem não pôde ser extraído sem motor OCR/PDF externo.'
+  };
+}
+
+export function createV07Handlers({
+  dataRoot,
+  store,
+  inspector,
+  skillStudio,
+  evolution,
+  memory,
+  gateway,
+  getWorkspace,
+  event,
+  policyFor,
+  selectedSession
+}) {
+  const configStore = new CentralConfigStore(dataRoot);
+  const uploadsRoot = join(dataRoot, 'uploads');
+  const uploadRegistry = new Map();
+
+  async function resolveWorkspaceTarget(params = {}) {
+    if (params.sessionId) {
+      const s = selectedSession(params.sessionId);
+      return { workspace: s.workspace, projectId: projectKey(s.workspace), sessionId: s.id };
+    }
+    const ws = resolve(params.workspace || getWorkspace());
+    return { workspace: ws, projectId: projectKey(ws), sessionId: null };
+  }
+
+  return {
+    configStore,
+    getUploadedAsset(id) {
+      return uploadRegistry.get(id) || null;
+    },
+    handlers: {
+      async 'config.get'() {
+        return await configStore.read();
+      },
+      async 'config.update'({ patch, reason = 'ui-update' }) {
+        if (!patch || typeof patch !== 'object') throw new Error('Patch de configuração inválido');
+        return await configStore.write(patch, String(reason).slice(0, 80));
+      },
+      async 'config.history'({ limit = 20 } = {}) {
+        return await configStore.history(Math.min(50, Math.max(1, Number(limit) || 20)));
+      },
+      async 'config.restore'({ snapshotId }) {
+        return await configStore.restore(snapshotId);
+      },
+      async 'config.export'({ stripPrivatePaths = true } = {}) {
+        return await configStore.exportSafe({ stripPrivatePaths: Boolean(stripPrivatePaths) });
+      },
+      async 'config.listSecrets'() {
+        return await configStore.listSecrets();
+      },
+      async 'config.setSecret'({ name, value }) {
+        return await configStore.setSecret(name, value);
+      },
+      async 'config.discover'(params = {}) {
+        return await discoverLocalServices({
+          checkRouter: params.checkRouter !== false,
+          checkOllama: params.checkOllama !== false,
+          checkClis: params.checkClis !== false,
+          customBaseUrl: typeof params.customBaseUrl === 'string' ? params.customBaseUrl : '',
+          apiKey: typeof params.apiKey === 'string' ? params.apiKey : ''
+        });
+      },
+      async 'providers.test'({ kind, baseUrl, secretRef = '', apiKey = '' }) {
+        const key = apiKey || (secretRef ? await configStore.getSecretValue(secretRef) : '');
+        return await testProviderEndpoint({ kind, baseUrl, apiKey: key });
+      },
+      async 'projects.upsert'({ project }) {
+        const cfg = await configStore.read();
+        if (!project || typeof project.name !== 'string' || typeof project.path !== 'string') {
+          throw new Error('Projeto requer nome e caminho');
+        }
+        const id = project.id || createHash('sha256').update(resolve(project.path)).digest('hex').slice(0, 12);
+        const nextEntry = { ...project, id, updatedAt: new Date().toISOString() };
+        const projects = [...cfg.projects.filter(p => p.id !== id), nextEntry];
+        const saved = await configStore.write({ projects }, 'projects.upsert:' + id);
+        return { project: saved.config.projects.find(p => p.id === id), config: saved.config };
+      },
+      async 'projects.archive'({ id, archived = true }) {
+        const cfg = await configStore.read();
+        const projects = cfg.projects.map(p => (p.id === id ? { ...p, archived: Boolean(archived), updatedAt: new Date().toISOString() } : p));
+        return await configStore.write({ projects }, 'projects.archive:' + id);
+      },
+      async 'agents.profiles.list'() {
+        const cfg = await configStore.read();
+        return cfg.agents.filter(a => !a.archived);
+      },
+      async 'agents.profiles.upsert'({ agent }) {
+        const cfg = await configStore.read();
+        if (!agent || typeof agent.name !== 'string') throw new Error('Agente requer nome');
+        const id = agent.id || agent.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 48) || randomUUID().slice(0, 8);
+        const nextEntry = { ...agent, id };
+        const agents = [...cfg.agents.filter(a => a.id !== id), nextEntry];
+        const saved = await configStore.write({ agents }, 'agents.upsert:' + id);
+        return { agent: saved.config.agents.find(a => a.id === id), agents: saved.config.agents };
+      },
+      async 'agents.profiles.archive'({ id }) {
+        const cfg = await configStore.read();
+        const agents = cfg.agents.map(a => (a.id === id ? { ...a, archived: true, enabled: false } : a));
+        return await configStore.write({ agents }, 'agents.archive:' + id);
+      },
+      async 'attachments.upload'({ sessionId = null, name, mime = '', dataBase64 }) {
+        if (typeof dataBase64 !== 'string' || !dataBase64.length) throw new Error('Conteúdo de anexo ausente');
+        const cleanBase64 = dataBase64.replace(/^data:[^;]+;base64,/, '');
+        const buffer = Buffer.from(cleanBase64, 'base64');
+        if (buffer.length === 0 || buffer.length > MAX_UPLOAD_BYTES) {
+          throw new Error('Anexo deve ter entre 1 byte e 4 MB');
+        }
+        const safeName = safeFileName(name);
+        const ext = extname(safeName).toLowerCase();
+        const sha256 = createHash('sha256').update(buffer).digest('hex');
+        const id = 'upl-' + sha256.slice(0, 16) + '-' + randomUUID().slice(0, 6);
+
+        let kind = 'unsupported';
+        let normalizedMime = String(mime || '').toLowerCase();
+        let text = '';
+        let src = '';
+        let pdfInfo = null;
+        let warning = '';
+
+        if (ALLOWED_IMAGE_MIME.has(normalizedMime) || ['.png', '.jpg', '.jpeg', '.webp'].includes(ext)) {
+          kind = 'image';
+          if (!ALLOWED_IMAGE_MIME.has(normalizedMime)) {
+            normalizedMime = ext === '.png' ? 'image/png' : ext === '.webp' ? 'image/webp' : 'image/jpeg';
+          }
+          src = 'data:' + normalizedMime + ';base64,' + buffer.toString('base64');
+          warning = 'Imagem validada. Será enviada ao provedor apenas se o modelo selecionado suportar visão.';
+        } else if (normalizedMime === 'application/pdf' || ext === '.pdf') {
+          kind = 'pdf';
+          normalizedMime = 'application/pdf';
+          pdfInfo = extractBasicPdfInfo(buffer);
+          text = pdfInfo.extractedText;
+          warning = pdfInfo.extractionNote;
+        } else if (ALLOWED_TEXT_EXT.has(ext) || normalizedMime.startsWith('text/') || normalizedMime === 'application/json') {
+          kind = 'text';
+          normalizedMime = normalizedMime || 'text/plain';
+          text = buffer.toString('utf8').slice(0, 16000);
+          warning = 'Arquivo de texto/código processado localmente; o trecho anexado será enviado com a mensagem.';
+        } else {
+          throw new Error('Tipo de anexo não suportado (' + (normalizedMime || ext || 'desconhecido') + '). Use imagens PNG/JPEG/WEBP, PDF ou arquivos de código/texto.');
+        }
+
+        await mkdir(uploadsRoot, { recursive: true, mode: 0o700 });
+        const storedPath = join(uploadsRoot, id + '-' + safeName);
+        await writeFile(storedPath, buffer);
+
+        const record = {
+          id,
+          name: safeName,
+          path: 'upload://' + id + '/' + safeName,
+          storedPath,
+          kind,
+          mime: normalizedMime,
+          size: buffer.length,
+          sha256,
+          src: src || undefined,
+          text: text || undefined,
+          pageCount: pdfInfo?.pageCount ?? null,
+          warning,
+          processingScope: kind === 'pdf' && !text ? 'local-only' : 'sent-with-prompt'
+        };
+        uploadRegistry.set(id, record);
+        if (sessionId) {
+          event(sessionId, 'artifact', {
+            origin: 'upload',
+            input: { name: safeName, id, kind },
+            result: { sha256, size: buffer.length, mime: normalizedMime, phase: 'local-preview' }
+          });
+        }
+        return {
+          id: record.id,
+          name: record.name,
+          path: record.path,
+          kind: record.kind,
+          mime: record.mime,
+          size: record.size,
+          sha256: record.sha256,
+          src: record.src,
+          textPreview: record.text ? record.text.slice(0, 1200) : undefined,
+          pageCount: record.pageCount,
+          warning: record.warning,
+          processingScope: record.processingScope
+        };
+      },
+      async 'editor.read'(params = {}) {
+        const { workspace } = await resolveWorkspaceTarget(params);
+        const pol = params.sessionId ? policyFor(params.sessionId) : new ToolPolicy(workspace);
+        const target = await pol.resolveFile(params.path);
+        const info = await stat(target);
+        if (!info.isFile() || info.size > 512 * 1024) throw new Error('Arquivo excede o limite de 512 KB para edição segura');
+        const content = await readFile(target, 'utf8');
+        const sha256 = createHash('sha256').update(content).digest('hex');
+        return { path: relative(await realpath(workspace), target), content, sha256, bytes: info.size };
+      },
+      async 'editor.save'(params = {}) {
+        const { workspace, sessionId } = await resolveWorkspaceTarget(params);
+        if (params.confirmed !== true) throw new Error('Confirmação explícita obrigatória para salvar alterações no arquivo');
+        if (typeof params.content !== 'string' || Buffer.byteLength(params.content) > 512 * 1024) {
+          throw new Error('Conteúdo inválido ou acima de 512 KB');
+        }
+        if (sessionId) {
+          const exec = store.execution(sessionId);
+          if (exec.permission === 'readonly' || ['plan', 'review', 'research'].includes(exec.mode)) {
+            throw new Error('Política atual da sessão é somente leitura');
+          }
+        }
+        const pol = sessionId ? policyFor(sessionId) : new ToolPolicy(workspace);
+        const root = await realpath(workspace);
+        const target = await pol.resolveFile(params.path, true);
+        let backupRel = null;
+        let previousContent = null;
+        try {
+          const prevStat = await stat(target);
+          if (prevStat.isFile()) {
+            previousContent = await readFile(target, 'utf8');
+            const quarantineDir = join(root, '.kutter-quarantine', 'editor-backup-' + new Date().toISOString().replace(/[:.]/g, '-') + '-' + randomUUID().slice(0, 6));
+            const rel = relative(root, target);
+            const backupPath = join(quarantineDir, rel);
+            await mkdir(dirname(backupPath), { recursive: true });
+            await copyFile(target, backupPath);
+            backupRel = relative(root, backupPath);
+          }
+        } catch {}
+        await writeFile(target, params.content, 'utf8');
+        const sha256 = createHash('sha256').update(params.content).digest('hex');
+        const relPath = relative(root, target);
+        if (sessionId) {
+          event(sessionId, 'tool', {
+            origin: 'code-editor',
+            input: { name: 'editor.save', path: relPath },
+            result: { status: 'saved', path: relPath, sha256, bytes: Buffer.byteLength(params.content), backup: backupRel }
+          });
+        }
+        return {
+          path: relPath,
+          sha256,
+          bytes: Buffer.byteLength(params.content),
+          backup: backupRel,
+          changed: previousContent !== params.content
+        };
+      },
+      async 'search.universal'({ query = '', sessionId = null, workspace = '' } = {}) {
+        const q = String(query || '').trim().toLocaleLowerCase('pt-BR');
+        const target = await resolveWorkspaceTarget({ sessionId, workspace });
+        const cfg = await configStore.read();
+        const sessions = store.list();
+        const results = {
+          files: [],
+          code: [],
+          projects: [],
+          sessions: [],
+          prompts: [],
+          skills: [],
+          agents: [],
+          events: []
+        };
+
+        results.projects = cfg.projects
+          .filter(p => !p.archived && (!q || (p.name + ' ' + p.path + ' ' + p.description).toLocaleLowerCase('pt-BR').includes(q)))
+          .slice(0, 12)
+          .map(p => ({ id: p.id, name: p.name, path: p.path, description: p.description }));
+
+        results.sessions = sessions
+          .filter(s => !q || (s.title + ' ' + s.workspace).toLocaleLowerCase('pt-BR').includes(q))
+          .slice(0, 12)
+          .map(s => ({ id: s.id, title: s.title, workspace: s.workspace }));
+
+        results.agents = cfg.agents
+          .filter(a => !a.archived && (!q || (a.name + ' ' + a.role + ' ' + a.instructions).toLocaleLowerCase('pt-BR').includes(q)))
+          .slice(0, 12)
+          .map(a => ({ id: a.id, name: a.name, role: a.role, model: a.model }));
+
+        const prompts = inspector.modules(target.projectId);
+        results.prompts = prompts
+          .filter(p => !q || (p.name + ' ' + p.content).toLocaleLowerCase('pt-BR').includes(q))
+          .slice(0, 10)
+          .map(p => ({ id: p.id, name: p.name, version: p.version, enabled: p.enabled }));
+
+        const authorialSkills = skillStudio.list(target.projectId);
+        results.skills = authorialSkills
+          .filter(s => !q || (s.id + ' ' + (s.content || '')).toLocaleLowerCase('pt-BR').includes(q))
+          .slice(0, 10)
+          .map(s => ({ id: s.id, version: s.version, enabled: s.enabled }));
+
+        if (target.sessionId) {
+          const evs = inspector.events(target.projectId, target.sessionId, 100);
+          results.events = evs
+            .filter(e => !q || JSON.stringify(e).toLocaleLowerCase('pt-BR').includes(q))
+            .slice(0, 10)
+            .map(e => ({ id: e.id, stage: e.stage, origin: e.origin, status: e.status, at: e.at }));
+        }
+
+        // Bounded file & code search within authorized workspace
+        try {
+          const root = await realpath(target.workspace);
+          const walk = async (dir, depth = 0) => {
+            if (depth > 4 || (results.files.length >= 20 && results.code.length >= 12)) return;
+            const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+            for (const entry of entries) {
+              if (entry.isSymbolicLink() || SKIP_DIRS.has(entry.name) || entry.name.startsWith('.')) continue;
+              const full = join(dir, entry.name);
+              const rel = relative(root, full);
+              if (entry.isDirectory()) {
+                await walk(full, depth + 1);
+                continue;
+              }
+              if (!entry.isFile()) continue;
+              if (results.files.length < 20 && (!q || rel.toLocaleLowerCase('pt-BR').includes(q))) {
+                results.files.push({ name: entry.name, path: rel });
+              }
+              if (q.length >= 2 && results.code.length < 12 && ALLOWED_TEXT_EXT.has(extname(entry.name).toLowerCase())) {
+                const st = await stat(full).catch(() => null);
+                if (st && st.size <= 128 * 1024) {
+                  const content = await readFile(full, 'utf8').catch(() => '');
+                  const idx = content.toLocaleLowerCase('pt-BR').indexOf(q);
+                  if (idx >= 0) {
+                    const line = content.slice(0, idx).split(/\r?\n/).length;
+                    const snippet = content.slice(Math.max(0, idx - 30), idx + 90).replace(/\s+/g, ' ').trim();
+                    results.code.push({ path: rel, line, snippet });
+                  }
+                }
+              }
+            }
+          };
+          await walk(root);
+        } catch {}
+
+        return results;
+      },
+      async 'context.analyze'({ sessionId = null, workspace = '', draft = '' } = {}) {
+        const target = await resolveWorkspaceTarget({ sessionId, workspace });
+        const components = [];
+        const warnings = [];
+        const seenHashes = new Map();
+
+        const modules = inspector.modules(target.projectId);
+        for (const m of modules) {
+          if (!m.enabled) continue;
+          const text = String(m.content || '');
+          const hash = createHash('sha256').update(text.trim()).digest('hex').slice(0, 12);
+          const tokens = Math.ceil(text.length / 4);
+          if (seenHashes.has(hash) && text.trim().length > 20) {
+            warnings.push({ kind: 'duplicate', message: 'Instrução duplicada entre "' + seenHashes.get(hash) + '" e "' + m.name + '"' });
+          } else {
+            seenHashes.set(hash, m.name);
+          }
+          components.push({ id: m.id, name: m.name, category: 'instructions', estimatedTokens: tokens, protected: m.id === 'policy' || m.id === 'safety' });
+        }
+
+        const memories = memory.list({ projectId: target.projectId, ...(target.sessionId ? { sessionId: target.sessionId } : {}) });
+        const memTokens = memories.reduce((sum, item) => sum + Math.ceil(String(item.text || '').length / 4), 0);
+        components.push({ id: 'memory', name: 'Memória do projeto (' + memories.length + ')', category: 'memory', estimatedTokens: memTokens, protected: false });
+
+        const skills = skillStudio.list(target.projectId).filter(s => s.enabled);
+        const skillTokens = skills.reduce((sum, item) => sum + Math.ceil(String(item.content || '').length / 4), 0);
+        components.push({ id: 'skills', name: 'Skills ativas (' + skills.length + ')', category: 'skills', estimatedTokens: skillTokens, protected: false });
+
+        const history = target.sessionId ? store.messages(target.sessionId) : [];
+        const histTokens = history.reduce((sum, m) => sum + Math.ceil(String(m.content || '').length / 4), 0);
+        components.push({ id: 'history', name: 'Histórico da sessão (' + history.length + ' msgs)', category: 'history', estimatedTokens: histTokens, protected: false });
+
+        const draftTokens = Math.ceil(String(draft || '').length / 4);
+        components.push({ id: 'draft', name: 'Rascunho atual', category: 'draft', estimatedTokens: draftTokens, protected: false });
+
+        // Always-protected security/policy baseline
+        components.unshift({ id: 'security-policy', name: 'Políticas de segurança e permissões (protegido)', category: 'security', estimatedTokens: 120, protected: true });
+
+        const totalEstimatedTokens = components.reduce((s, c) => s + c.estimatedTokens, 0);
+        if (totalEstimatedTokens > 12000) {
+          warnings.push({ kind: 'excess', message: 'Contexto estimado elevado (' + totalEstimatedTokens + ' tokens). Considere revisar histórico ou Skills inativas.' });
+        }
+        return {
+          totalEstimatedTokens,
+          components,
+          warnings,
+          protectedNote: 'Módulos essenciais de segurança e permissões não podem ser desativados.'
+        };
+      }
+    }
+  };
+}

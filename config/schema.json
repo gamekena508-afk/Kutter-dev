@@ -1,0 +1,105 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://kutter.local/schema/config/v2",
+  "title": "Kutter V07 Central Configuration",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "profile",
+    "projects",
+    "providers",
+    "models",
+    "agents",
+    "permissions",
+    "memory",
+    "ui"
+  ],
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "onboardingCompleted": { "type": "boolean" },
+    "onboardingMode": { "type": ["string", "null"], "enum": ["manual", "auto", "assisted", null] },
+    "profile": {
+      "type": "object",
+      "required": ["userName", "assistantName", "language", "theme"],
+      "properties": {
+        "userName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "assistantName": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "language": { "type": "string", "minLength": 2, "maxLength": 20 },
+        "theme": { "type": "string", "enum": ["dark", "light", "system"] },
+        "communicationStyle": { "type": "string", "maxLength": 400 },
+        "personalInstructions": { "type": "string", "maxLength": 4000 },
+        "autonomyLevel": { "type": "string", "enum": ["ask", "edits", "auto", "readonly"] }
+      }
+    },
+    "projects": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "path"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "path": { "type": "string" },
+          "description": { "type": "string" },
+          "preferredModel": { "type": "string" },
+          "mode": { "type": "string", "enum": ["orchestrate", "execute", "plan", "review", "research"] },
+          "permission": { "type": "string", "enum": ["ask", "edits", "auto", "readonly"] },
+          "instructions": { "type": "string" },
+          "pinnedFiles": { "type": "array", "items": { "type": "string" } },
+          "enabledSkills": { "type": "array", "items": { "type": "string" } },
+          "enabledAgents": { "type": "array", "items": { "type": "string" } },
+          "memoryScope": { "type": "string", "enum": ["isolated", "shared"] },
+          "archived": { "type": "boolean" }
+        }
+      }
+    },
+    "providers": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "kind", "baseUrl", "enabled"],
+        "properties": {
+          "id": { "type": "string" },
+          "name": { "type": "string" },
+          "kind": { "type": "string", "enum": ["noni", "openai-compatible", "ollama", "gemini", "custom"] },
+          "baseUrl": { "type": "string" },
+          "enabled": { "type": "boolean" },
+          "secretRef": { "type": "string" },
+          "defaultModel": { "type": "string" }
+        }
+      }
+    },
+    "models": {
+      "type": "object",
+      "properties": {
+        "defaultModel": { "type": "string" },
+        "showExperimental": { "type": "boolean" },
+        "activePlanId": { "type": "string" },
+        "plans": { "type": "array" }
+      }
+    },
+    "agents": { "type": "array" },
+    "permissions": {
+      "type": "object",
+      "properties": {
+        "defaultMode": { "type": "string" },
+        "defaultPermission": { "type": "string" },
+        "allowShell": { "type": "boolean" }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "properties": {
+        "defaultScope": { "type": "string", "enum": ["global", "personal", "project", "agent"] },
+        "shareGlobalWithProjects": { "type": "boolean" }
+      }
+    },
+    "ui": {
+      "type": "object",
+      "properties": {
+        "compactComposer": { "type": "boolean" },
+        "showTokenEstimate": { "type": "boolean" }
+      }
+    }
+  }
+}

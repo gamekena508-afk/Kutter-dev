@@ -1,0 +1,12 @@
+import {spawn} from 'node:child_process';import {createInterface} from 'node:readline';import {resolve,join} from 'node:path';
+export async function startWeb(root,project,data,{production=true}={}){
+ const child=spawn(process.execPath,[join(root,'scripts/web-local.mjs'),'--no-open','--port','0','--workspace',project,...(production?['--production']:[])],{cwd:root,windowsHide:true,env:{...process.env,KUTTER_DATA_DIR:join(data,'state')},stdio:['pipe','pipe','pipe']});
+ let stderr='';child.stderr.on('data',x=>stderr+=x);
+ const url=await new Promise((ok,fail)=>{const timer=setTimeout(()=>{child.kill();fail(Error('Web startup timeout '+stderr))},25000);child.once('exit',code=>{clearTimeout(timer);fail(Error('Web exit '+code+' '+stderr))});createInterface({input:child.stdout}).on('line',line=>{if(line.startsWith('KUTTER_WEB_READY ')){clearTimeout(timer);ok(line.slice('KUTTER_WEB_READY '.length))}})});
+ const origin=new URL(url).origin;let cookie='',proof='';
+ async function authenticate(){if(cookie)return;const res=await fetch(origin+'/api/login',{method:'POST',headers:{'content-type':'application/json','x-kutter-local':'1',origin},body:JSON.stringify({token:new URL(url).hash.slice(1)})});if(!res.ok)throw Error('Test login failed');cookie=res.headers.get('set-cookie').split(';')[0];proof=(await res.json()).proof;}
+ async function rpc(method,params={}){await authenticate();const res=await fetch(origin+'/api/rpc',{method:'POST',headers:{'content-type':'application/json','x-kutter-local':'1','x-kutter-session':proof,origin,cookie},body:JSON.stringify({method,params})});const r=await res.json();if(!res.ok||!r.ok)throw Error(r.error);return r.result;}
+ async function login(page){if(cookie){const [name,value]=cookie.split('=');await page.context().addCookies([{name,value,url:origin,httpOnly:true,sameSite:'Strict'}]);await page.addInitScript(value=>sessionStorage.setItem('kutter-web-proof',value),proof);await page.goto(origin);}else await page.goto(url);await page.locator('.composer textarea').waitFor({timeout:30000});proof=await page.evaluate(()=>sessionStorage.getItem('kutter-web-proof'));const cookies=await page.context().cookies();cookie=cookies.map(c=>c.name+'='+c.value).join('; ');}
+ async function stop(){if(child.exitCode!==null)return;child.kill();await new Promise(r=>{child.once('exit',r);setTimeout(r,3000).unref()});}
+ return {origin,url,child,rpc,login,stop,get cookie(){return cookie},get stderr(){return stderr}};
+}

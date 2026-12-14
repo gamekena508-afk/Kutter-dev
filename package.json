@@ -1,0 +1,38 @@
+{
+  "name": "kutter-harness",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Kutter local web application (MIT)",
+  "packageManager": "npm@11.19.1",
+  "engines": {
+    "node": ">=24.0.0 <25",
+    "npm": ">=11"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "tsc -b --pretty false",
+    "typecheck": "tsc -b --pretty false",
+    "test": "npm run build && node --test",
+    "safety": "node scripts/check-git-safety.mjs",
+    "schema": "node scripts/export-config-schema.mjs",
+    "schema:check": "node scripts/export-config-schema.mjs --check",
+    "verify": "npm run typecheck && npm test && npm run schema:check && npm run safety",
+    "ci": "npm run verify",
+    "benchmark:topic3": "node scripts/run-topic3-benchmarks.mjs",
+    "web": "node scripts/web-local.mjs",
+    "web:build": "npm --workspace @kutter/desktop run build",
+    "web:production": "node scripts/web-local.mjs --production",
+    "preweb": "npm run build",
+    "preweb:production": "npm run build && npm run web:build"
+  },
+  "devDependencies": {
+    "@types/node": "24.10.1",
+    "playwright-core": "1.65.0",
+    "typescript": "5.9.3"
+  }
+}

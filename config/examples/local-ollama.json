@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 2,
+  "onboardingCompleted": true,
+  "onboardingMode": "manual",
+  "profile": {
+    "userName": "Dev Local",
+    "assistantName": "Kutter",
+    "language": "pt-BR",
+    "theme": "dark",
+    "communicationStyle": "Direto e técnico.",
+    "personalInstructions": "",
+    "autonomyLevel": "ask"
+  },
+  "projects": [],
+  "providers": [
+    {
+      "id": "ollama-local",
+      "name": "Ollama Local",
+      "kind": "ollama",
+      "baseUrl": "http://127.0.0.1:11434",
+      "enabled": true,
+      "secretRef": "",
+      "defaultModel": "qwen2.5-coder:7b"
+    }
+  ],
+  "models": {
+    "defaultModel": "qwen2.5-coder:7b",
+    "showExperimental": false,
+    "activePlanId": "local-first",
+    "plans": [
+      {
+        "id": "local-first",
+        "name": "100% Local (Ollama)",
+        "roles": {
+          "orchestrator": "qwen2.5-coder:7b",
+          "executor": "qwen2.5-coder:7b",
+          "reviewer": "llama3.1:8b",
+          "vision": "",
+          "research": "llama3.1:8b",
+          "fallback": "qwen2.5-coder:7b"
+        }
+      }
+    ]
+  },
+  "agents": [
+    {
+      "id": "orchestrator",
+      "name": "Orquestrador",
+      "role": "Coordenação",
+      "model": "qwen2.5-coder:7b",
+      "instructions": "Coordene as etapas com clareza.",
+      "skills": [],
+      "tools": ["read_file", "search_text", "git_diff"],
+      "permission": "ask",
+      "maxSteps": 20,
+      "maxBudgetUsd": null,
+      "acceptanceCriteria": "Plano claro e verificável.",
+      "enabled": true
+    }
+  ],
+  "permissions": {
+    "defaultMode": "orchestrate",
+    "defaultPermission": "ask",
+    "allowShell": false
+  },
+  "memory": {
+    "defaultScope": "project",
+    "shareGlobalWithProjects": false
+  },
+  "ui": {
+    "compactComposer": true,
+    "showTokenEstimate": true
+  }
+}

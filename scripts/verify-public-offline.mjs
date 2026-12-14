@@ -1,0 +1,41 @@
+import {createServer} from 'node:http';
+import {mkdtempSync,mkdirSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import assert from 'node:assert/strict';
+import {chromium} from 'playwright-core';
+import {startWeb} from './web-v06-test-host.mjs';
+const root=resolve(import.meta.dirname,'..'),temp=mkdtempSync(join(tmpdir(),'kutter-public-offline-')),project=join(temp,'project');
+mkdirSync(project);let inference=0;
+const offline=createServer((req,res)=>{if(req.method==='POST')inference++;res.writeHead(503,{'content-type':'application/json'});res.end('{}');});
+await new Promise(ok=>offline.listen(0,'127.0.0.1',ok));
+const prev=process.env.KUTTER_NONI_URL;
+process.env.KUTTER_NONI_URL='http://127.0.0.1:'+offline.address().port;
+let web,browser;
+try{
+ web=await startWeb(root,project,temp,{production:true});
+ const routes=await web.rpc('models.list');
+ assert.deepEqual(routes,[]);
+ assert.deepEqual(await web.rpc('sessions.list'),[]);
+ const status=await web.rpc('status');assert.equal(status.name,'Kutter');
+ browser=await chromium.launch({executablePath:process.env.KUTTER_CHROME_PATH||'C:/Program Files/Google/Chrome/Application/chrome.exe',headless:true});
+ const page=await browser.newPage({viewport:{width:1440,height:900}});
+ const errors=[];page.on('pageerror',e=>errors.push(String(e)));
+ await web.login(page);
+ await page.waitForSelector('.v07-wizard-modal');
+ await page.getByRole('button',{name:/Configuração manual/i}).click();
+ await page.fill('input[placeholder="Seu nome ou apelido"]','Pessoa de teste');
+ await page.getByRole('button',{name:'Concluir configuração'}).click();
+ await page.waitForSelector('.v07-wizard-modal',{state:'detached'});
+ assert.equal((await page.locator('button.v05-profile').textContent())?.trim(),'Pessoa de teste');
+ assert.equal(await page.locator('select[aria-label="Modelo"]').inputValue(),'');
+ assert.equal(inference,0);assert.deepEqual(errors,[]);
+ const result={ok:true,offlineRouter:true,availableModels:0,initialSessions:0,profileConfigured:true,inferenceRequests:inference,pageErrors:errors.length};
+ mkdirSync(join(root,'.cache','public-e2e'),{recursive:true});
+ await page.screenshot({path:join(root,'.cache','public-e2e','offline-profile.png')});
+ writeFileSync(join(root,'.cache','public-e2e','offline-result.json'),JSON.stringify(result,null,2)+'\n');console.log(JSON.stringify(result,null,2));
+}finally{
+ if(browser)await browser.close();if(web)await web.stop();
+ if(prev===undefined)delete process.env.KUTTER_NONI_URL;else process.env.KUTTER_NONI_URL=prev;
+ await new Promise(ok=>offline.close(ok));
+}

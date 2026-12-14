@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "storage": {
+    "dataDir": "C:/Kutter-data"
+  },
+  "transport": {
+    "kind": "private-ipc",
+    "authenticated": true
+  },
+  "engine": {
+    "primary": "opencode",
+    "autoStart": false
+  },
+  "models": {
+    "source": "noni",
+    "baseUrl": "http://127.0.0.1:20127",
+    "autoConnect": false,
+    "paidInference": false
+  },
+  "permissions": {
+    "default": "ask",
+    "allowShell": false
+  },
+  "memory": {
+    "indexLegacy": false,
+    "autoPromote": false
+  },
+  "telemetry": {
+    "external": false
+  },
+  "limits": {
+    "concurrentJobs": 1
+  }
+}
