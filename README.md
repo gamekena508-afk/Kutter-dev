@@ -2,38 +2,73 @@
 
 **Sua inteligência. Seus projetos. Suas regras.**
 
-Kutter é um harness experimental de inteligência artificial com interface web local, configuração personalizável, sessões, projetos, agentes, prompts, Skills, memória e Inspector. O código original do Kutter está sob licença MIT.
+Kutter é um harness de IA de código aberto (MIT), com interface web local CLI-first. Em vez de esconder a execução atrás de um chat, reúne modelos, contexto, ferramentas, projetos, agentes, Prompts, Skills e memória em um ambiente inspecionável. Foi concebido para aproveitar provedores gratuitos e franquias já disponíveis, sem depender de um único fornecedor.
 
-## Interface
+![Conversa e Inspector na edição pública atual](docs/images/05-inspector-execucao.png)
 
-![Interface web do Kutter V07 com Inspector e seleção de modelos](docs/screenshots/interface.png)
+*Capturas reais da interface atual, com projeto, provedor e resposta sintéticos em ambiente isolado; caminhos locais ocultados. Não são benchmarks de inferência.*
 
-Capturas reais da edição pública, executada em ambiente isolado com perfil e provedor de teste. Nenhum dado pessoal ou inferência externa foi utilizado.
+## Contexto, modelos e execução
+
+Selecione provedor → modelo → Thinking. O indicador mostra a janela anunciada, estimativa da próxima chamada, percentual e reserva de saída quando conhecida. Capacidade desconhecida aparece como N/D. O Inspector apresenta eventos, filtros, arquivos, Git, agentes e contexto, permitindo acompanhar o que ocorre durante a execução.
+
+| Context Inspector | Janela de contexto |
+|---|---|
+| ![Context Inspector](docs/images/04-context-inspector.png) | ![Janela de contexto](docs/images/03-janela-contexto.png) |
+
+## Recursos
+
+| Área | Função |
+|---|---|
+| Agentes | Perfis, delegação e supervisão, conforme permissões |
+| Prompt Studio | Instruções e versões |
+| Skill Studio | Competências reutilizáveis e revisão |
+| Memória / Evolution | Escopos e propostas de aprendizado revisáveis |
+| Projetos | Organização de sessões e pastas autorizadas |
+| Inspector | Eventos, arquivos, editor, alterações e contexto |
+| Configuração | Manual, descoberta autorizada e assistida |
+| Integrações | MCP e ferramentas locais conforme configuração |
+| Optimization Engine | Contexto seletivo, deduplicação, prefixos estáveis, Skills sob demanda, cache de catálogo e telemetria observada |
 
 <details>
-<summary>Mais capturas da interface</summary>
+<summary>Galeria da interface atual — 16 capturas</summary>
 
+### Interface inicial
+![Interface inicial](docs/images/02-interface.png)
 ### Configuração inicial
-
-![Assistente de configuração](docs/screenshots/onboarding.png)
-
+![Assistente de configuração](docs/images/01-configuracao-inicial.png)
 ### Pesquisa universal
-
-![Paleta de comandos](docs/screenshots/pesquisa.png)
-
-### Gerenciamento de agentes
-
-![Perfis de agentes](docs/screenshots/agentes.png)
-
+![Pesquisa Ctrl+K](docs/images/06-pesquisa.png)
+### Prompt Studio
+![Prompt Studio](docs/images/07-prompts.png)
+### Skill Studio
+![Skill Studio](docs/images/08-skills.png)
+### Agentes
+![Agent Studio](docs/images/09-agentes.png)
+### Memória
+![Memória](docs/images/10-memoria.png)
+### Evolution
+![Evolution](docs/images/11-evolution.png)
+### Integrações
+![Integrações MCP](docs/images/12-integracoes.png)
+### Projetos
+![Projetos](docs/images/13-projetos.png)
 ### Configurações
-
-![Configurações de perfil](docs/screenshots/configuracoes.png)
+![Configurações](docs/images/14-configuracoes.png)
+### Explorador e editor
+![Arquivos](docs/images/15-editor-arquivos.png)
+### Tema claro
+![Tema claro](docs/images/16-tema-claro.png)
+### Execução e contexto
+![Execução](docs/images/05-inspector-execucao.png)
+![Janela](docs/images/03-janela-contexto.png)
+![Inspector](docs/images/04-context-inspector.png)
 
 </details>
 
 ## Instalação
 
-Requisitos: Node.js 24.x, npm 11+, Git. A edição de desenvolvimento foi testada no Windows. Não é necessário compilar Rust nem instalar um executável nativo.
+Requisitos: Node.js 24.x, npm 11+, Git. A edição de desenvolvimento foi testada no Windows. Não é necessário compilar Rust.
 
 ```bash
 git clone https://github.com/gamekena508-afk/Kutter-dev.git
@@ -42,48 +77,38 @@ npm ci --ignore-scripts
 npm run web
 ```
 
-No Windows, também pode usar `ABRIR-KUTTER.cmd`. O lançador abre o navegador com autenticação local em `http://127.0.0.1:1421`. Use Ctrl+C no terminal para encerrar. Para servir o build estático: `npm run web:production`.
+Abra **http://127.0.0.1:1421/** diretamente, sem login manual ou token na URL. No Windows, o atalho `ABRIR-KUTTER.cmd` também abre a aplicação. Uma instância pronta na mesma porta é reutilizada. Use Ctrl+C no terminal para encerrar. Build estático: `npm run web:production`.
 
-## Configure seu ambiente
+A edição pública conserva a porta 1421 e um diretório de dados independente, para coexistir com outras instalações.
 
-Na primeira inicialização, escolha configuração manual, descoberta autorizada ou configuração assistida. Cadastre seu perfil, projetos, provedores e modelos. O catálogo inicial é vazio: nenhuma conta, chave ou modelo pessoal é distribuído.
+## Configure os modelos
 
-**Limitação atual:** o transporte de inferência utiliza um router local compatível com `/v1/models` e `/v1/chat/completions` (por padrão Noni, porta 20127). Sem router, a interface e os recursos locais funcionam; as inferências ficam indisponíveis. O cadastro/teste de APIs externas e Ollama existe, mas a inferência direta por esses cadastros ainda não está integrada. Modelos descobertos não equivalem a modelos homologados.
+O catálogo inicial é vazio: nenhuma conta, chave ou configuração pessoal é distribuída. A inferência atual usa um router local compatível com `/v1/models` e `/v1/chat/completions`. Por padrão, o endpoint é 127.0.0.1:20127; se você usa a edição pública [NineRouter](https://github.com/gamekena508-afk/NineRouter), configure `KUTTER_NONI_URL=http://127.0.0.1:20129` antes de iniciar. A variável `KUTTER_CATALOG_PATH` permite um catálogo próprio externo ao repositório.
 
-Defina `KUTTER_NONI_URL` para outro endpoint HTTP loopback compatível. Opcionalmente, `KUTTER_CATALOG_PATH` aponta para um catálogo de metadados mantido fora do repositório. Não inclua credenciais no catálogo.
-
-### Configuração por outra IA
-
-Abra este repositório com seu agente favorito e peça:
-
-> Configure o Kutter para mim. Leia AGENTS.md e a documentação. Pergunte meu nome, quais serviços de IA autorizo verificar e quais projetos desejo cadastrar. Proponha modelos e configurações, solicite minha aprovação e teste as conexões usando o sistema oficial de configuração.
+Modelos descobertos são candidatos, não homologações. Thinking, visão, janela e custo dependem do modelo e da conta. Franquias gratuitas são limitadas. A configuração/teste de APIs externas existe; inferência direta por esses cadastros ainda está em desenvolvimento.
 
 Consulte [configuração manual](docs/CONFIGURACAO.md), [configuração assistida](docs/CONFIGURACAO-ASSISTIDA.md) e [guia para agentes](AGENTS.md).
 
-## Recursos
+## Otimização de contexto
 
-- Interface web local com três colunas, sessões persistentes e Inspector.
-- Perfil, projetos, provedores e planos personalizáveis.
-- Prompts, Skills, memória e agentes com versionamento e escopos.
-- Anexos, editor, busca universal e integrações locais.
-- Optimization Engine: contexto seletivo, prefixos estáveis, deduplicação, Skills sob demanda, cache de catálogo e telemetria de cache de provedor quando informada.
+O montador seleciona histórico e memória relevantes, elimina módulos exatamente duplicados, carrega Skills sob demanda e estabiliza o prefixo. A telemetria registra métricas de cache quando o provedor as informa. O inventário de contexto é distinto da estimativa efetiva da chamada; os limites internos do harness e a reserva de saída podem restringir o payload. Não há promessa de economia universal ou de acesso à janela integral.
 
-A otimização universal reduz o contexto transmitido; não elimina necessariamente o reenvio do prompt. Cache nativo por rota, compactação semântica e execução autônoma completa continuam em desenvolvimento. Consulte [relatório técnico](docs/V07/OTIMIZACAO-V07.md).
+[Relatório técnico](docs/V07/OTIMIZACAO-V07.md) · [Arquitetura](docs/ARQUITETURA.md)
 
-## Dados e segurança
+## Segurança e contribuição
 
-Os dados do usuário ficam fora do repositório, em `%LOCALAPPDATA%/KutterDev` no Windows ou `~/.local/share/KutterDev` no Linux/macOS. É possível definir `KUTTER_DATA_DIR`. A aplicação usa loopback, token de inicialização e autenticação local. Não exponha o servidor à internet. Não trate as permissões atuais como um sandbox completamente homologado.
+Os dados ficam fora do repositório, em KutterDev no diretório de dados do usuário; `KUTTER_DATA_DIR` permite isolar instalações. A sessão técnica local é automática e mantém proteções de Host/Origin, CSRF e permissões. Não exponha o servidor à rede ou internet. O sistema não é um sandbox completo.
 
 ```bash
 npm run verify
 npm run web:build
-node scripts/verify-optimization-v07-e2e.mjs
+node scripts/web-v06-security-e2e.mjs
 ```
 
-Testes integrados de modelo usam fixtures locais, salvo scripts explicitamente marcados para inferência real. Veja [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), [arquitetura](docs/ARQUITETURA.md) e [CHANGELOG.md](CHANGELOG.md).
+Abra issues ou pull requests com evidências reproduzíveis. Não publique segredos, sessões, logs ou configurações reais. Consulte [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md) e [CHANGELOG.md](CHANGELOG.md).
 
-## Créditos e origem
+## Licença e créditos
 
-O Kutter é baseado em ideias e na integração opcional com o projeto open source [OpenCode](https://github.com/anomalyco/opencode), com interface e funcionalidades próprias. Agradecemos aos autores e colaboradores do OpenCode. OpenCode não é distribuído como binário neste repositório. Consulte [LICENSE](LICENSE) e [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+MIT. Kutter integra opcionalmente o projeto open source [OpenCode](https://github.com/anomalyco/opencode), sem distribuir seu binário. Consulte [LICENSE](LICENSE) e [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
-**Status:** edição pública de desenvolvimento, não uma versão LTS ou produto final homologado.
+**Status:** edição de desenvolvimento ativa, não LTS. Os testes automatizados e as capturas com fixtures não homologam todos os modelos remotos, a autonomia completa ou todas as plataformas.

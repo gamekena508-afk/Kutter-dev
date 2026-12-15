@@ -1,9 +1,10 @@
 import React from 'react';
 
 export type IconName =
-  'menu'|'panel'|'plus'|'search'|'folder'|'chevron-down'|'chevron-right'|'arrow-up'|
-  'refresh'|'settings'|'tools'|'chart'|'brain'|'plug'|'sparkles'|'star'|'chat'|
-  'shield'|'close'|'more'|'copy'|'check'|'alert'|'sidebar'|'file'|'book'|'sun'|'moon';
+  'menu'|'panel'|'plus'|'search'|'folder'|'chevron-down'|'chevron-right'|'chevron-left'|
+  'arrow-up'|'arrow-left'|'bolt'|'refresh'|'settings'|'tools'|'chart'|'brain'|'plug'|
+  'sparkles'|'star'|'chat'|'shield'|'close'|'more'|'copy'|'check'|'alert'|'sidebar'|
+  'file'|'book'|'sun'|'moon';
 
 type Props={name:IconName;size?:number;className?:string};
 const shapes:Record<IconName,React.ReactNode>={
@@ -15,7 +16,10 @@ const shapes:Record<IconName,React.ReactNode>={
   folder:<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3z"/>,
   'chevron-down':<path d="m6 9 6 6 6-6"/>,
   'chevron-right':<path d="m9 6 6 6-6 6"/>,
+  'chevron-left':<path d="m15 18-6-6 6-6"/>,
   'arrow-up':<path d="M12 19V5m-7 7 7-7 7 7"/>,
+  'arrow-left':<path d="M19 12H5m7 7-7-7 7-7"/>,
+  bolt:<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8z"/>,
   refresh:<><path d="M20 7v5h-5"/><path d="M4 17v-5h5"/><path d="M5.2 9a7.5 7.5 0 0 1 13.7-2L20 12M4 12l1.1 5a7.5 7.5 0 0 0 13.7-2"/></>,
   settings:<><circle cx="12" cy="12" r="3"/><path d="M4.4 9a8 8 0 0 0 0 6l-1.6 1.6 2.6 2.6L7 17.6a8 8 0 0 0 2 1l.5 2.3h5l.5-2.3a8 8 0 0 0 2-1l1.6 1.6 2.6-2.6-1.6-1.6a8 8 0 0 0 0-6l1.6-1.6-2.6-2.6L17 6.4a8 8 0 0 0-2-1L14.5 3h-5L9 5.4a8 8 0 0 0-2 1L5.4 4.8 2.8 7.4z"/></>,
   tools:<><path d="M14.5 6.5a5 5 0 0 0-6.2 6.2L3 18l3 3 5.3-5.3a5 5 0 0 0 6.2-6.2l-3.3 3.3-3-3z"/></>,

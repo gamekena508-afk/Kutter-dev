@@ -2,8 +2,9 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, stat, writeFile, copyFile } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { CentralConfigStore, discoverLocalServices, testProviderEndpoint } from '../../config/src/store.mjs';
-import { ToolPolicy } from './engine.mjs';
+import { HARNESS_CONTEXT_LIMITS, ToolPolicy } from './engine.mjs';
 import { projectKey, redact } from '../../inspector/src/index.mjs';
+import { assembleContext } from '../../inspector/src/context.mjs';
 
 const ALLOWED_TEXT_EXT = new Set([
   '.txt', '.md', '.json', '.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.css', '.html', '.htm',
@@ -377,8 +378,9 @@ export function createV07Handlers({
 
         return results;
       },
-      async 'context.analyze'({ sessionId = null, workspace = '', draft = '' } = {}) {
+      async 'context.analyze'({ sessionId = null, workspace = '', draft = '', model = '', effort = '' } = {}) {
         const target = await resolveWorkspaceTarget({ sessionId, workspace });
+        const draftText = String(draft || '');
         const components = [];
         const warnings = [];
         const seenHashes = new Map();
@@ -390,14 +392,17 @@ export function createV07Handlers({
           const hash = createHash('sha256').update(text.trim()).digest('hex').slice(0, 12);
           const tokens = Math.ceil(text.length / 4);
           if (seenHashes.has(hash) && text.trim().length > 20) {
-            warnings.push({ kind: 'duplicate', message: 'Instrução duplicada entre "' + seenHashes.get(hash) + '" e "' + m.name + '"' });
+            warnings.push({ kind: 'duplicate', severity: 'warning', message: 'Instrução duplicada entre "' + seenHashes.get(hash) + '" e "' + m.name + '"' });
           } else {
             seenHashes.set(hash, m.name);
           }
           components.push({ id: m.id, name: m.name, category: 'instructions', estimatedTokens: tokens, protected: m.id === 'policy' || m.id === 'safety' });
         }
 
-        const memories = memory.list({ projectId: target.projectId, ...(target.sessionId ? { sessionId: target.sessionId } : {}) });
+        const memories = memory.list(
+          { projectId: target.projectId, ...(target.sessionId ? { sessionId: target.sessionId } : {}) },
+          100
+        );
         const memTokens = memories.reduce((sum, item) => sum + Math.ceil(String(item.text || '').length / 4), 0);
         components.push({ id: 'memory', name: 'Memória do projeto (' + memories.length + ')', category: 'memory', estimatedTokens: memTokens, protected: false });
 
@@ -409,20 +414,156 @@ export function createV07Handlers({
         const histTokens = history.reduce((sum, m) => sum + Math.ceil(String(m.content || '').length / 4), 0);
         components.push({ id: 'history', name: 'Histórico da sessão (' + history.length + ' msgs)', category: 'history', estimatedTokens: histTokens, protected: false });
 
-        const draftTokens = Math.ceil(String(draft || '').length / 4);
+        const draftTokens = Math.ceil(draftText.length / 4);
         components.push({ id: 'draft', name: 'Rascunho atual', category: 'draft', estimatedTokens: draftTokens, protected: false });
 
         // Always-protected security/policy baseline
         components.unshift({ id: 'security-policy', name: 'Políticas de segurança e permissões (protegido)', category: 'security', estimatedTokens: 120, protected: true });
 
-        const totalEstimatedTokens = components.reduce((s, c) => s + c.estimatedTokens, 0);
-        if (totalEstimatedTokens > 12000) {
-          warnings.push({ kind: 'excess', message: 'Contexto estimado elevado (' + totalEstimatedTokens + ' tokens). Considere revisar histórico ou Skills inativas.' });
+        const planningEstimatedTokens = components.reduce((s, c) => s + c.estimatedTokens, 0);
+
+        // Compute effective assembled request estimate (same budgets used by chat.send / contextFor)
+        let effectiveEstimatedTokens = null;
+        let effectiveOmittedHistory = 0;
+        let effectiveOmittedMemories = 0;
+        try {
+          const matchedSkills = [];
+          if (draftText.trim().length > 1) {
+            const words = [...new Set(draftText.trim().toLowerCase().split(/[^\p{L}\p{N}-]+/u).filter(w => w.length >= 4))].slice(0, 7);
+            for (const token of words) {
+              try {
+                for (const res of evolution.retrieve({ projectId: target.projectId, query: token })) {
+                  if (skillStudio.evolutionEnabled(target.projectId, res.id) && !matchedSkills.some(x => x.id === res.id)) matchedSkills.push(res);
+                  if (matchedSkills.length >= 3) break;
+                }
+              } catch {}
+              if (matchedSkills.length >= 3) break;
+            }
+            const matched = skillStudio.match(target.projectId, draftText);
+            for (const item of matched.matches) {
+              if (!matchedSkills.some(x => x.id === item.id) && matchedSkills.length < 3) matchedSkills.push(item);
+            }
+          }
+          const recentWindow = target.sessionId ? store.recentMessages(target.sessionId) : { messages: [], total: 0 };
+          const execution = target.sessionId ? store.execution(target.sessionId) : { mode: 'orchestrate', permission: 'ask' };
+          const modeInstructions = {
+            orchestrate: 'Coordinate and plan tasks; do not claim unavailable tools.',
+            execute: 'Execute only authorized actions; report actual results.',
+            plan: 'Plan only; do not mutate files.',
+            review: 'Review only; do not mutate files.',
+            research: 'Research only; do not mutate files.'
+          };
+          const policyText =
+            'Execution mode: ' + execution.mode + '. ' + (modeInstructions[execution.mode] || '') +
+            ' Permission policy: ' + execution.permission + '. Runtime policy is authoritative; never claim actions not performed.';
+          const assembled = assembleContext({
+            inspector,
+            projectId: target.projectId,
+            sessionId: target.sessionId || 'preview',
+            history: recentWindow.messages.map(({ role, content }) => ({ role, content })),
+            userDraft: draftText,
+            memories,
+            skills: matchedSkills,
+            query: draftText,
+            policy: policyText,
+            totalHistoryCount: recentWindow.total
+          });
+          effectiveEstimatedTokens = assembled.estimatedTokens;
+          effectiveOmittedHistory = assembled.optimization?.omittedHistory ?? 0;
+          effectiveOmittedMemories = assembled.optimization?.omittedMemories ?? 0;
+        } catch (err) {
+          warnings.push({
+            kind: 'assembly-limit',
+            severity: 'warning',
+            message: 'Falha ao montar prévia efetiva do contexto: ' + String(err?.message || err).slice(0, 200)
+          });
         }
+
+        const requestedModel = typeof model === 'string' && model.trim() ? model.trim() : null;
+        let selectedRoute = null;
+        if (requestedModel && gateway) {
+          const routes = await gateway.models({ fresh: false }).catch(() => []);
+          selectedRoute = routes.find(x => x.id === requestedModel) || null;
+        }
+
+        const contextWindow = selectedRoute && typeof selectedRoute.context === 'number' && selectedRoute.context > 0 ? selectedRoute.context : null;
+        const contextSource = selectedRoute?.contextSource || 'unavailable';
+        const maxOutput = selectedRoute && typeof selectedRoute.maxOutput === 'number' && selectedRoute.maxOutput > 0 ? selectedRoute.maxOutput : null;
+        const maxOutputSource = selectedRoute?.maxOutputSource || 'unavailable';
+        const usableInputAfterMaxOutput = contextWindow && maxOutput && maxOutput < contextWindow ? contextWindow - maxOutput : null;
+
+        const usedForWindow = effectiveEstimatedTokens ?? planningEstimatedTokens;
+        const percentOfAdvertisedWindow = contextWindow && usedForWindow != null
+          ? Number(((usedForWindow / contextWindow) * 100).toFixed(2))
+          : null;
+        const remainingEstimatedTokens = contextWindow && usedForWindow != null
+          ? contextWindow - usedForWindow
+          : null;
+        const exceedsAdvertisedWindow = Boolean(contextWindow && usedForWindow != null && usedForWindow > contextWindow);
+
+        if (contextWindow != null && usedForWindow != null) {
+          if (usedForWindow > contextWindow) {
+            warnings.push({
+              kind: 'capacity-exceeded',
+              severity: 'critical',
+              message: 'Envio estimado (' + usedForWindow.toLocaleString('pt-BR') + ' tokens) excede a janela de contexto conhecida do modelo (' + contextWindow.toLocaleString('pt-BR') + ' tokens).'
+            });
+          } else if (usableInputAfterMaxOutput != null && usedForWindow > usableInputAfterMaxOutput) {
+            warnings.push({
+              kind: 'output-reserve',
+              severity: 'warning',
+              message: 'Envio estimado (' + usedForWindow.toLocaleString('pt-BR') + ' tokens) invade a reserva máxima de saída anunciada (' + maxOutput.toLocaleString('pt-BR') + ' tokens de ' + contextWindow.toLocaleString('pt-BR') + ').'
+            });
+          } else if (percentOfAdvertisedWindow !== null && percentOfAdvertisedWindow >= 85) {
+            warnings.push({
+              kind: 'capacity-high',
+              severity: 'warning',
+              message: 'Uso estimado em ' + percentOfAdvertisedWindow.toLocaleString('pt-BR') + '% da janela conhecida (' + contextWindow.toLocaleString('pt-BR') + ' tokens).'
+            });
+          } else if (percentOfAdvertisedWindow !== null && percentOfAdvertisedWindow >= 70) {
+            warnings.push({
+              kind: 'capacity-elevated',
+              severity: 'info',
+              message: 'Uso estimado em ' + percentOfAdvertisedWindow.toLocaleString('pt-BR') + '% da janela conhecida (' + contextWindow.toLocaleString('pt-BR') + ' tokens).'
+            });
+          }
+        }
+
+        if (effectiveEstimatedTokens != null && planningEstimatedTokens > effectiveEstimatedTokens && (effectiveOmittedHistory > 0 || effectiveOmittedMemories > 0)) {
+          warnings.push({
+            kind: 'harness-budget',
+            severity: 'info',
+            message: 'O envio efetivo estimado (' + effectiveEstimatedTokens.toLocaleString('pt-BR') + ' tokens) é menor que o inventário total de planejamento (' + planningEstimatedTokens.toLocaleString('pt-BR') + ' tokens) devido aos orçamentos locais do harness; histórico e memórias completos seguem preservados.'
+          });
+        }
+
+        const activeEffort = typeof effort === 'string' && effort.trim() ? effort.trim() : null;
+        const effortNote = activeEffort
+          ? 'Thinking ativo (' + activeEffort + '): tokens internos de raciocínio consomem orçamento de saída no provedor e não são medidos antes do envio.'
+          : null;
+
         return {
-          totalEstimatedTokens,
+          totalEstimatedTokens: planningEstimatedTokens,
+          planningEstimatedTokens,
+          effectiveEstimatedTokens,
+          effectiveOmittedHistory,
+          effectiveOmittedMemories,
           components,
           warnings,
+          modelCapacity: {
+            modelId: selectedRoute?.id ?? requestedModel,
+            advertisedContextTokens: contextWindow,
+            contextSource,
+            advertisedMaxOutputTokens: maxOutput,
+            maxOutputSource,
+            usableInputAfterMaxOutput,
+            percentOfAdvertisedWindow,
+            remainingEstimatedTokens,
+            exceedsAdvertisedWindow,
+            effort: activeEffort,
+            effortNote
+          },
+          harnessLimits: HARNESS_CONTEXT_LIMITS,
           protectedNote: 'Módulos essenciais de segurança e permissões não podem ser desativados.'
         };
       }

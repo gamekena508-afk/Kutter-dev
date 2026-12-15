@@ -29,11 +29,22 @@ type Asset = {
 };
 export type Tab = 'execution' | 'files' | 'context' | 'agents' | 'changes' | 'browser' | 'computer' | 'images';
 
+type SelectedModelInfo = {
+  id: string;
+  label: string;
+  context: number | null;
+  contextSource?: string;
+  maxOutput?: number | null;
+  maxOutputSource?: string;
+};
+
 type Props = {
   rpc: Rpc;
   sessionId: string | null;
   workspace: string;
   draft?: string;
+  selectedModel?: SelectedModelInfo | null;
+  effort?: string;
   initialTab?: Tab;
   onTabChange?: (tab: Tab) => void;
   refreshKey?: number;
@@ -178,6 +189,8 @@ export function InspectorV04({
   sessionId,
   workspace,
   draft = '',
+  selectedModel = null,
+  effort = '',
   initialTab = 'execution',
   onTabChange,
   refreshKey = 0,
@@ -224,7 +237,7 @@ export function InspectorV04({
   const [inspectStatus, setInspectStatus] = useState('Nenhum evento ainda.');
 
   // Browser / Computer Use inside Inspector (V07-15)
-  const [webUrl, setWebUrl] = useState('http://127.0.0.1:1421/');
+  const [webUrl, setWebUrl] = useState('http://127.0.0.1:1420/');
   const [webSelector, setWebSelector] = useState('');
   const [pointX, setPointX] = useState('100');
   const [pointY, setPointY] = useState('100');
@@ -237,6 +250,7 @@ export function InspectorV04({
   const atBottomRef = useRef(true);
   const prevEventCountRef = useRef(0);
   const [unreadEvents, setUnreadEvents] = useState(0);
+  const contextSeqRef = useRef(0);
 
   const expanded = controlledExpanded ?? localExpanded;
   const filters = controlledFilters ?? localFilters;
@@ -260,16 +274,20 @@ export function InspectorV04({
     setError('');
     try {
       if (active === 'execution' && sessionId) {
-        const result = await rpc('inspector.events', { sessionId, limit: 250 });
+        const result = await rpc('inspector.events', { sessionId, limit: 200 });
         setEvents(result);
         setInspectStatus(result.length ? result.length + ' eventos registrados' : 'Nenhum evento registrado para esta sessão.');
       }
       if (active === 'context') {
-        const analysis = await rpc('context.analyze', { sessionId, workspace, draft }).catch(() => null);
+        const reqSeq = ++contextSeqRef.current;
+        const modelId = selectedModel?.id ?? '';
+        const analysis = await rpc('context.analyze', { sessionId, workspace, draft, model: modelId, effort }).catch(() => null);
+        if (reqSeq !== contextSeqRef.current) return;
         setContextAnalysis(analysis);
         if (sessionId) {
           const next = await rpc('inspector.context', { sessionId, draft });
           const trace = await rpc('inspector.events', { sessionId, limit: 150 });
+          if (reqSeq !== contextSeqRef.current) return;
           setContext({
             ...next,
             observed: trace.find((e: TraceEvent) => e.stage === 'context')?.detail?.result,
@@ -302,8 +320,12 @@ export function InspectorV04({
   }, [initialTab]);
 
   useEffect(() => {
+    if (tab === 'context') {
+      contextSeqRef.current += 1;
+      setContextAnalysis(null);
+    }
     void load(tab);
-  }, [sessionId, workspace, tab]);
+  }, [sessionId, workspace, tab, selectedModel?.id, effort]);
 
   useEffect(() => {
     if (tab === 'execution' || tab === 'context' || tab === 'agents') void load(tab);
@@ -342,7 +364,7 @@ export function InspectorV04({
     let cancelled = false;
     (async () => {
       try {
-        const list: TraceEvent[] = await rpc('inspector.events', { sessionId, limit: 250 });
+        const list: TraceEvent[] = await rpc('inspector.events', { sessionId, limit: 200 });
         if (cancelled) return;
         setEvents(list);
         const ev = list.find(e => e.id === selectedEventId);
@@ -863,17 +885,96 @@ export function InspectorV04({
         )}
 
         {/* ABA CONTEXTO — Context Inspector e Tokens (V07-14) */}
-        {tab === 'context' && (
+        {tab === 'context' && (() => {
+          const cap = contextAnalysis?.modelCapacity;
+          const capWindow = typeof cap?.advertisedContextTokens === 'number'
+            ? cap.advertisedContextTokens
+            : typeof selectedModel?.context === 'number' && selectedModel.context > 0
+            ? selectedModel.context
+            : null;
+          const capSource = cap?.contextSource || selectedModel?.contextSource || 'unavailable';
+          const capSourceText =
+            capSource === 'verified'
+              ? 'Verificada'
+              : capSource === 'advertised'
+              ? 'Anunciada pelo Noni Router'
+              : capSource === 'local-catalog'
+              ? 'Catálogo local'
+              : 'Indisponível';
+          const maxOut = typeof cap?.advertisedMaxOutputTokens === 'number'
+            ? cap.advertisedMaxOutputTokens
+            : typeof selectedModel?.maxOutput === 'number' && selectedModel.maxOutput > 0
+            ? selectedModel.maxOutput
+            : null;
+          const effectiveEst =
+            typeof contextAnalysis?.effectiveEstimatedTokens === 'number'
+              ? contextAnalysis.effectiveEstimatedTokens
+              : sessionId && typeof context?.estimatedTokens === 'number'
+              ? context.estimatedTokens
+              : null;
+          const planningEst =
+            typeof contextAnalysis?.planningEstimatedTokens === 'number'
+              ? contextAnalysis.planningEstimatedTokens
+              : typeof contextAnalysis?.totalEstimatedTokens === 'number'
+              ? contextAnalysis.totalEstimatedTokens
+              : null;
+          const pct = capWindow != null && effectiveEst != null ? (effectiveEst / capWindow) * 100 : null;
+          const rem = capWindow != null && effectiveEst != null ? capWindow - effectiveEst : null;
+          const level = pct == null ? 'neutral' : pct > 100 || pct >= 85 ? 'danger' : pct >= 70 ? 'warn' : 'ok';
+          const limits = contextAnalysis?.harnessLimits;
+          return (
           <div className="inspector-stack">
             <Summary
               title="Context Inspector"
               text="Detalhamento real do contexto preparado. Módulos essenciais de segurança e permissões não podem ser desativados."
             />
+            <div className="context-piece v07-ctx-summary">
+              <strong>{selectedModel ? selectedModel.label : 'Nenhum modelo selecionado'}</strong>
+              <span>
+                Janela conhecida: {capWindow != null ? capWindow.toLocaleString('pt-BR') + ' tokens' : 'N/D'} · Fonte: {capSourceText}
+              </span>
+              <span>
+                Reserva máxima de saída: {maxOut != null ? maxOut.toLocaleString('pt-BR') + ' tokens' : 'Não informada'}
+              </span>
+              {capWindow != null && (
+                <div className="v07-ctx-meter-bar" aria-hidden="true">
+                  <div
+                    className={'v07-ctx-bar-fill ' + level}
+                    style={{ width: pct == null ? '0%' : Math.min(100, Math.max(pct > 0 ? 2 : 0, pct)) + '%' }}
+                  />
+                </div>
+              )}
+              <span>
+                Uso da janela: {pct != null ? pct.toLocaleString('pt-BR', { maximumFractionDigits: 2 }) + '%' : 'N/D'} ·{' '}
+                {rem != null
+                  ? rem >= 0
+                    ? 'Restante estimado: ≈ ' + rem.toLocaleString('pt-BR') + ' tokens'
+                    : 'Excesso estimado: ≈ ' + Math.abs(rem).toLocaleString('pt-BR') + ' tokens'
+                  : 'Restante: N/D'}
+              </span>
+              {cap?.effortNote && <small>{cap.effortNote}</small>}
+              <small>
+                Limites efetivos do harness:{' '}
+                {limits
+                  ? `até ${limits.maxMessages} mensagens · ${limits.maxMessageChars.toLocaleString('pt-BR')} chars/msg · histórico ${limits.historyBudgetChars.toLocaleString('pt-BR')} chars / ${limits.maxHistoryMessages} msgs`
+                  : 'orçamentos locais de histórico e payload'}
+                . A janela anunciada do modelo não garante envio integral em uma única chamada.
+              </small>
+            </div>
             {contextAnalysis && (
               <>
                 <div className="token-meter">
-                  <strong>{(sessionId && context?.estimatedTokens != null ? context.estimatedTokens : contextAnalysis.totalEstimatedTokens)?.toLocaleString('pt-BR')}</strong>
-                  <span>{sessionId && context?.estimatedTokens != null ? 'tokens estimados da requisição otimizada' : 'tokens estimados do inventário de contexto'}</span>
+                  <strong>{effectiveEst != null ? '≈ ' + effectiveEst.toLocaleString('pt-BR') : 'N/D'}</strong>
+                  <span>tokens estimados de envio efetivo (próxima requisição otimizada)</span>
+                </div>
+                <div className="context-piece">
+                  <strong>Inventário de planejamento (total armazenado)</strong>
+                  <span>
+                    {planningEst != null ? '≈ ' + planningEst.toLocaleString('pt-BR') + ' tokens' : 'N/D'}
+                    {contextAnalysis.effectiveOmittedHistory > 0 || contextAnalysis.effectiveOmittedMemories > 0
+                      ? ` · fora do orçamento da chamada: ${contextAnalysis.effectiveOmittedHistory || 0} msgs, ${contextAnalysis.effectiveOmittedMemories || 0} memórias`
+                      : ''}
+                  </span>
                 </div>
                 {contextAnalysis.warnings?.map((w: any, i: number) => (
                   <div key={i} className="v07-warning-box">
@@ -923,7 +1024,8 @@ export function InspectorV04({
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* ABA AGENTES — Supervisão somente leitura (V07-12) */}
         {tab === 'agents' && (

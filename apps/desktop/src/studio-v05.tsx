@@ -622,7 +622,7 @@ function AgentStudioView({ rpc, sessionId, workspace, models, model, onChange }:
                 <select value={pPermission} onChange={e => setPPermission(e.target.value)}>
                   <option value="ask">Pedir permissão</option>
                   <option value="edits">Aceitar edições</option>
-                  <option value="auto">Automático no escopo</option>
+                  <option value="auto">Modo automático</option>
                   <option value="readonly">Somente leitura</option>
                 </select>
               </label>

@@ -25,6 +25,10 @@ type Model = {
   thinkingSupported: boolean;
   effortLevels: string[];
   effortStatus?: 'verified' | 'advertised' | 'unavailable';
+  context: number | null;
+  contextSource?: 'verified' | 'advertised' | 'local-catalog' | 'unavailable';
+  maxOutput?: number | null;
+  maxOutputSource?: 'verified' | 'advertised' | 'local-catalog' | 'unavailable';
 };
 type ToolReply = { status: string; id?: string; description?: string; output?: unknown };
 type Panel = 'conversation' | 'projects' | 'agents' | 'prompts' | 'skills' | 'memory' | 'learning' | 'mcp' | 'automations' | 'settings' | 'tools';
@@ -42,18 +46,29 @@ type AttachedItem = {
 
 const defaultExecution: Execution = { mode: 'orchestrate', permission: 'ask' };
 const modes = [
-  ['orchestrate', 'Orquestrar'],
-  ['execute', 'Executar'],
-  ['plan', 'Planejar'],
-  ['review', 'Revisar'],
-  ['research', 'Pesquisar']
-];
+  ['orchestrate', 'Orquestrar', 'Coordena passos e ferramentas'],
+  ['execute', 'Executar', 'Execução direta de tarefas'],
+  ['plan', 'Planejar', 'Estrutura plano antes de agir'],
+  ['review', 'Revisar', 'Auditoria técnica e crítica'],
+  ['research', 'Pesquisar', 'Investigação e levantamento']
+] as const;
 const permissions = [
-  ['ask', 'Pedir permissão'],
-  ['edits', 'Aceitar edições'],
-  ['auto', 'Automático no escopo'],
-  ['readonly', 'Somente leitura']
-];
+  ['ask', 'Pedir permissão', 'Pedir permissão', 'Confirma escrita e ações sensíveis'],
+  ['edits', 'Aceitar edições', 'Aceitar edições', 'Aplica edições automaticamente'],
+  ['auto', 'Modo automático', 'Automático', 'Executa ações sem pedir confirmação'],
+  ['readonly', 'Somente leitura', 'Somente leitura', 'Apenas leitura e inspeção']
+] as const;
+const secondaryPanels: Panel[] = ['projects', 'agents', 'prompts', 'skills', 'memory', 'learning', 'mcp', 'automations', 'tools'];
+
+function modeLabel(mode: string): string {
+  return modes.find(m => m[0] === mode)?.[1] || mode;
+}
+
+function shortPermLabel(perm: string): string {
+  return permissions.find(p => p[0] === perm)?.[2] || perm;
+}
+
+type NavEntry = { panel: Panel; sessionId: string | null; settingsSection: string };
 
 function savedRoute() {
   try {
@@ -81,6 +96,13 @@ function folderName(path: string) {
 function resolveEffectiveTheme(theme: 'dark' | 'light' | 'system'): 'dark' | 'light' {
   if (theme !== 'system') return theme;
   return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+
+function contextSourceLabel(source?: string) {
+  if (source === 'verified') return 'verificada';
+  if (source === 'advertised') return 'anunciada pelo Noni Router';
+  if (source === 'local-catalog') return 'catálogo local (config/noni-routes.json)';
+  return 'indisponível';
 }
 
 function ErrorBanner({ message, dismiss }: { message: string; dismiss: () => void }) {
@@ -168,6 +190,15 @@ function Kutter() {
   const [assetSession, setAssetSession] = useState<string | null>(null);
 
   const [sidebarOpen, setSidebarOpen] = useState(initialUi.sidebarOpen);
+  const [moreOpen, setMoreOpen] = useState<boolean>(() => secondaryPanels.includes(panel));
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  const modeMenuRef = useRef<HTMLDivElement | null>(null);
+  const [navHistory, setNavHistory] = useState<{ stack: NavEntry[]; index: number }>(() => ({
+    stack: [{ panel, sessionId: initialUi.selectedSessionId ?? null, settingsSection: initialUi.settingsSection || 'Perfil' }],
+    index: 0
+  }));
+  const navBootstrappedRef = useRef(false);
+  const navTraversingRef = useRef(false);
   const [leftWidth, setLeftWidth] = useState(initialUi.leftWidth);
   const [rightWidth, setRightWidth] = useState(initialUi.rightWidth);
   const [searchOpen, setSearchOpen] = useState(initialUi.searchOpen);
@@ -194,6 +225,13 @@ function Kutter() {
   const [attachmentPath, setAttachmentPath] = useState('');
   const [dragOver, setDragOver] = useState(false);
   const [contextTokens, setContextTokens] = useState<number | null>(null);
+  const [contextPlanningTokens, setContextPlanningTokens] = useState<number | null>(null);
+  const contextReqSeqRef = useRef(0);
+  function clearContextEstimate() {
+    contextReqSeqRef.current += 1;
+    setContextTokens(null);
+    setContextPlanningTokens(null);
+  }
 
   const jobRef = useRef<ChatJob | null>(null);
   const [loadingModels, setLoadingModels] = useState(true);
@@ -308,14 +346,172 @@ function Kutter() {
     } catch {}
   }, [theme]);
 
-  // Global Ctrl+K shortcut for Universal Search (V07-10)
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setPaletteOpen(v => !v);
+    if (secondaryPanels.includes(panel)) {
+      setMoreOpen(true);
+    }
+  }, [panel]);
+
+  useEffect(() => {
+    const currentSessionId = session?.id ?? null;
+    if (!navBootstrappedRef.current) {
+      setNavHistory(prev => {
+        const cur = prev.stack[prev.index];
+        if (cur && cur.panel === panel && cur.sessionId === currentSessionId && cur.settingsSection === settingsSection) {
+          return prev;
+        }
+        const nextStack = [...prev.stack];
+        nextStack[prev.index] = { panel, sessionId: currentSessionId, settingsSection };
+        return { stack: nextStack, index: prev.index };
+      });
+      return;
+    }
+    if (navTraversingRef.current) {
+      navTraversingRef.current = false;
+      return;
+    }
+    setNavHistory(prev => {
+      const cur = prev.stack[prev.index];
+      if (cur && cur.panel === panel && cur.sessionId === currentSessionId && cur.settingsSection === settingsSection) {
+        return prev;
+      }
+      const base = prev.stack.slice(0, prev.index + 1);
+      base.push({ panel, sessionId: currentSessionId, settingsSection });
+      const trimmed = base.length > 60 ? base.slice(base.length - 60) : base;
+      return { stack: trimmed, index: trimmed.length - 1 };
+    });
+  }, [panel, session?.id, settingsSection]);
+
+  useEffect(() => {
+    if (!modeMenuOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (modeMenuRef.current && !modeMenuRef.current.contains(e.target as Node)) {
+        setModeMenuOpen(false);
       }
     };
+    window.addEventListener('pointerdown', onPointerDown);
+    return () => window.removeEventListener('pointerdown', onPointerDown);
+  }, [modeMenuOpen]);
+
+  async function applyHistoryEntry(target: NavEntry): Promise<boolean> {
+    const currentSessionId = session?.id ?? null;
+    if (target.sessionId !== currentSessionId) {
+      if (working) {
+        setError('Cancele ou aguarde a execução atual antes de trocar de sessão.');
+        return false;
+      }
+      if (target.sessionId === null) {
+        if (target.panel !== panel || currentSessionId !== null || target.settingsSection !== settingsSection) {
+          navTraversingRef.current = true;
+        }
+        setExecution(defaultExecution);
+        setAttachments([]);
+        setFailedDraft('');
+        setTraceImages({});
+        setTraceEvents([]);
+        setSelectedEventId(null);
+        setSession(null);
+        setInspectedAsset(null);
+        setMessages([]);
+        setSettingsSection(target.settingsSection);
+        setPanel(target.panel);
+        setError('');
+        return true;
+      }
+      const found = sessions.find(s => s.id === target.sessionId);
+      if (found) {
+        const [exec, msgs] = await Promise.all([
+          rpc<Execution>('sessions.execution', { sessionId: found.id }).catch(() => defaultExecution),
+          rpc<Message[]>('sessions.messages', { sessionId: found.id }).catch(() => [])
+        ]);
+        navTraversingRef.current = true;
+        setExecution(exec);
+        setAttachments([]);
+        setFailedDraft('');
+        setTraceImages({});
+        setTraceEvents([]);
+        setSelectedEventId(null);
+        setSession(found);
+        setWorkspace(found.workspace);
+        setInspectedAsset(null);
+        setMessages(msgs);
+        setSettingsSection(target.settingsSection);
+        setPanel(target.panel);
+        setError('');
+        void attachToActiveJob(found);
+        return true;
+      }
+    }
+    if (target.panel !== panel || target.settingsSection !== settingsSection) {
+      navTraversingRef.current = true;
+    }
+    setSettingsSection(target.settingsSection);
+    setPanel(target.panel);
+    setError('');
+    return true;
+  }
+
+  async function goHistory(delta: -1 | 1) {
+    const nextIndex = navHistory.index + delta;
+    if (nextIndex < 0) {
+      if (delta === -1 && panel !== 'conversation') {
+        setPanel('conversation');
+      }
+      return;
+    }
+    if (nextIndex >= navHistory.stack.length) return;
+    const target = navHistory.stack[nextIndex];
+    const ok = await applyHistoryEntry(target);
+    if (ok) {
+      setNavHistory(prev => ({ ...prev, index: nextIndex }));
+    }
+  }
+
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      setModeMenuOpen(false);
+      setPaletteOpen(v => !v);
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'ArrowLeft') {
+      if (!showWizard && !paletteOpen && !folderPicker && !approval) {
+        e.preventDefault();
+        setModeMenuOpen(false);
+        void goHistory(-1);
+      }
+      return;
+    }
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'ArrowRight') {
+      if (!showWizard && !paletteOpen && !folderPicker && !approval) {
+        e.preventDefault();
+        setModeMenuOpen(false);
+        void goHistory(1);
+      }
+      return;
+    }
+    if (e.key === 'Escape') {
+      if (modeMenuOpen) {
+        e.preventDefault();
+        setModeMenuOpen(false);
+        return;
+      }
+      if (attachOpen) {
+        e.preventDefault();
+        setAttachOpen(false);
+        return;
+      }
+      if (!paletteOpen && !showWizard && !folderPicker && !approval && panel !== 'conversation') {
+        e.preventDefault();
+        setPanel('conversation');
+      }
+    }
+  };
+
+  // Global shortcuts: Ctrl+K, Alt+Left/Right history, Escape return to conversation
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => keyHandlerRef.current(e);
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, []);
@@ -435,6 +631,7 @@ function Kutter() {
       } else {
         setWorkspace(initialUi.selectedWorkspace || fallbackWs);
       }
+      navBootstrappedRef.current = true;
 
       await refreshModels(loadedCfg?.models?.defaultModel || '');
     })();
@@ -442,13 +639,48 @@ function Kutter() {
 
   // Context token estimate near model selector (V07-14)
   useEffect(() => {
+    const reqId = ++contextReqSeqRef.current;
+    let cancelled = false;
     const timer = setTimeout(() => {
-      void rpc<{ totalEstimatedTokens: number }>('context.analyze', { sessionId: session?.id ?? null, workspace, draft })
-        .then(res => setContextTokens(res.totalEstimatedTokens))
-        .catch(() => {});
-    }, 300);
-    return () => clearTimeout(timer);
-  }, [session?.id, workspace, draft, messages.length, inspectorRevision]);
+      void rpc<{
+        totalEstimatedTokens?: number | null;
+        planningEstimatedTokens?: number | null;
+        effectiveEstimatedTokens?: number | null;
+      }>('context.analyze', {
+        sessionId: session?.id ?? null,
+        workspace,
+        draft,
+        model,
+        effort
+      })
+        .then(res => {
+          if (cancelled || reqId !== contextReqSeqRef.current) return;
+          const effective =
+            typeof res.effectiveEstimatedTokens === 'number'
+              ? res.effectiveEstimatedTokens
+              : typeof res.totalEstimatedTokens === 'number'
+              ? res.totalEstimatedTokens
+              : null;
+          const planning =
+            typeof res.planningEstimatedTokens === 'number'
+              ? res.planningEstimatedTokens
+              : typeof res.totalEstimatedTokens === 'number'
+              ? res.totalEstimatedTokens
+              : null;
+          setContextTokens(effective);
+          setContextPlanningTokens(planning);
+        })
+        .catch(() => {
+          if (cancelled || reqId !== contextReqSeqRef.current) return;
+          setContextTokens(null);
+          setContextPlanningTokens(null);
+        });
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [session?.id, workspace, draft, messages.length, inspectorRevision, model, effort]);
 
   useEffect(() => {
     if (!loadingModels) {
@@ -531,14 +763,18 @@ function Kutter() {
       const preferred =
         online.find(x => x.id === model) ||
         (configDefaultModel ? online.find(x => x.id === configDefaultModel) : undefined) ||
+
+
         online.find(x => x.thinkingSupported) ||
         online[0] ||
         entries.find(x => x.online);
       if (preferred) {
+        if (preferred.id !== model) clearContextEstimate();
         setProvider(preferred.providerId);
         setModel(preferred.id);
         if (effort && !preferred.effortLevels.includes(effort)) setEffort('');
       } else {
+        clearContextEstimate();
         setModel('');
         setEffort('');
       }
@@ -814,7 +1050,7 @@ function Kutter() {
 
   function navButton(id: Panel, label: string, icon: IconName) {
     return (
-      <button key={id} className={'nav-btn ' + (panel === id ? 'active' : '')} onClick={() => { setPanel(id); setError(''); }} title={label} aria-label={label}>
+      <button key={id} className={'nav-btn ' + (panel === id ? 'active' : '')} onClick={() => { setPanel(id); setError(''); }} aria-label={label}>
         <Icon name={icon} />
         <span>{label}</span>
       </button>
@@ -840,12 +1076,18 @@ function Kutter() {
     );
   }
 
-  const settingsLabel =
-    selected?.effortStatus === 'advertised'
-      ? 'Níveis anunciados pelo provedor, ainda não homologados por teste de qualidade.'
-      : selected?.effortStatus === 'verified'
-      ? 'Níveis verificados.'
-      : 'Thinking específico não informado para esta rota.';
+  const contextCapacity = typeof selected?.context === 'number' && selected.context > 0 ? selected.context : null;
+  const contextUsed = typeof contextTokens === 'number' ? contextTokens : null;
+  const contextPercent = contextCapacity != null && contextUsed != null ? (contextUsed / contextCapacity) * 100 : null;
+  const contextRemaining = contextCapacity != null && contextUsed != null ? contextCapacity - contextUsed : null;
+  const contextBarLevel =
+    contextPercent == null
+      ? 'neutral'
+      : contextPercent > 100 || contextPercent >= 85
+      ? 'danger'
+      : contextPercent >= 70
+      ? 'warn'
+      : 'ok';
 
   function resize(side: 'left' | 'right', e: React.PointerEvent<HTMLDivElement>) {
     const start = e.clientX;
@@ -875,43 +1117,230 @@ function Kutter() {
   const userName = config?.profile?.userName || 'Usuário';
   const assistantName = config?.profile?.assistantName || 'Kutter';
   const effectiveTheme = resolveEffectiveTheme(theme);
+  const canGoBack = navHistory.index > 0;
+  const canGoForward = navHistory.index < navHistory.stack.length - 1;
+  const isMoreActive = secondaryPanels.includes(panel);
+
+  const quickWorkspaces = useMemo(() => {
+    const map = new Map<string, { path: string; label: string }>();
+    const add = (p: string, customLabel?: string) => {
+      const trimmed = (p || '').trim();
+      if (!trimmed) return;
+      const norm = trimmed.replace(/[\\/]+$/, '').toLowerCase();
+      if (!map.has(norm)) {
+        map.set(norm, { path: trimmed, label: customLabel?.trim() || folderName(trimmed) });
+      }
+    };
+    if (workspace) add(workspace);
+    for (const proj of config?.projects || []) {
+      if (!proj.archived && proj.path) add(proj.path, proj.name);
+    }
+    for (const s of sessions) {
+      if (s.workspace) add(s.workspace);
+      if (map.size >= 5) break;
+    }
+    return [...map.values()].slice(0, 5);
+  }, [workspace, config?.projects, sessions]);
 
   return (
     <div className={'app theme-' + effectiveTheme} style={{ '--left-width': leftWidth + 'px', '--right-width': rightWidth + 'px' } as React.CSSProperties}>
-      <header className="v05-header">
-        <span className="brand-mark">K</span>
-        <strong>{assistantName}</strong>
-        <button className="icon-btn" aria-label={sidebarOpen ? 'Recolher menu' : 'Expandir menu'} title="Alternar navegação" onClick={() => setSidebarOpen(x => !x)}>
-          <Icon name="panel" />
-        </button>
-        <span className="v05-project">
-          {folderName(workspace)}
-          {session ? ' / ' + session.title : ''}
-        </span>
-        <button className="v07-header-btn" aria-label="Pesquisa universal (Ctrl+K)" title="Pesquisa universal (Ctrl+K)" onClick={() => setPaletteOpen(true)}>
-          <Icon name="search" size={14} />
-          <span>Comandos</span>
-        </button>
-        <button className={'v07-header-btn' + (inspectorOpen ? ' active' : '')} aria-label="Abrir Inspector" aria-pressed={inspectorOpen} title="Alternar Inspector" onClick={() => setInspectorOpen(x => !x)}>
-          <Icon name="panel" size={14} />
-          <span>Inspector</span>
-        </button>
-        <small>V07</small>
+      <header className={'v05-header' + (sidebarOpen ? ' has-sidebar' : '')}>
+        <div className="v07-topbar-left">
+          <span className="brand-mark" title={assistantName}>
+            K
+          </span>
+          <button
+            type="button"
+            className="icon-btn v07-top-icon"
+            aria-label={sidebarOpen ? 'Recolher menu' : 'Expandir menu'}
+            title="Alternar navegação"
+            onClick={() => setSidebarOpen(x => !x)}
+          >
+            <Icon name="panel" size={16} />
+          </button>
+          <div className="v07-history-btns">
+            <button
+              type="button"
+              className="icon-btn v07-top-icon"
+              aria-label="Voltar"
+              title="Voltar (Alt+←)"
+              disabled={!canGoBack && panel === 'conversation'}
+              onClick={() => void goHistory(-1)}
+            >
+              <Icon name="chevron-left" size={15} />
+            </button>
+            <button
+              type="button"
+              className="icon-btn v07-top-icon"
+              aria-label="Avançar"
+              title="Avançar (Alt+→)"
+              disabled={!canGoForward}
+              onClick={() => void goHistory(1)}
+            >
+              <Icon name="chevron-right" size={15} />
+            </button>
+          </div>
+        </div>
+
+        <div className="v05-project v07-breadcrumb">
+          {panel === 'conversation' ? (
+            <>
+              <span className="v07-crumb-ws">{folderName(workspace)}</span>
+              <span className="v07-crumb-sep">/</span>
+              <span className="v07-crumb-title">{session ? session.title : 'Nova sessão'}</span>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="icon-btn v07-top-icon v07-back-chat-btn"
+                aria-label="Voltar para a conversa"
+                title="Voltar para a conversa (Esc)"
+                onClick={() => setPanel('conversation')}
+              >
+                <Icon name="arrow-left" size={15} />
+              </button>
+              <span className="v07-crumb-title">{panelLabels[panel]}</span>
+            </>
+          )}
+        </div>
+
+        <div className="v07-topbar-right">
+          <button
+            type="button"
+            className="v07-header-btn"
+            aria-label="Pesquisa universal (Ctrl+K)"
+            onClick={() => setPaletteOpen(true)}
+          >
+            <Icon name="search" size={13} />
+            <span>Comandos</span>
+            <kbd className="v07-kbd">Ctrl+K</kbd>
+          </button>
+
+          <div className="v07-exec-wrap" ref={modeMenuRef}>
+            <button
+              type="button"
+              className={'v07-header-btn v07-exec-trigger perm-' + execution.permission + (modeMenuOpen ? ' active' : '')}
+              aria-label="Modo e permissões de execução"
+              aria-expanded={modeMenuOpen}
+              onClick={() => setModeMenuOpen(v => !v)}
+            >
+              <span className={'v07-perm-dot perm-' + execution.permission} aria-hidden="true" />
+              <span>
+                {shortPermLabel(execution.permission)} · {modeLabel(execution.mode)}
+              </span>
+              <Icon name="chevron-down" size={12} />
+            </button>
+
+            {modeMenuOpen && (
+              <div className="v07-exec-popover" role="dialog" aria-label="Selecionar modo e permissões">
+                <div className="v07-exec-section">
+                  <div className="v07-exec-heading">Permissão de edição</div>
+                  {permissions.map(([id, full, , desc]) => {
+                    const active = execution.permission === id;
+                    return (
+                      <button
+                        key={id}
+                        type="button"
+                        className={'v07-exec-option' + (active ? ' selected' : '')}
+                        disabled={working || executionSaving}
+                        onClick={() => void changeExecution({ ...execution, permission: id })}
+                      >
+                        <span className={'v07-perm-dot perm-' + id} aria-hidden="true" />
+                        <span className="v07-exec-copy">
+                          <strong>{full}</strong>
+                          <small>{desc}</small>
+                        </span>
+                        {active && <Icon name="check" size={14} className="v07-exec-check" />}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="v07-exec-divider" />
+                <div className="v07-exec-section">
+                  <div className="v07-exec-heading">Modo de operação</div>
+                  <div className="v07-exec-modes">
+                    {modes.map(([id, label, desc]) => {
+                      const active = execution.mode === id;
+                      return (
+                        <button
+                          key={id}
+                          type="button"
+                          className={'v07-exec-option compact' + (active ? ' selected' : '')}
+                          disabled={working || executionSaving}
+                          onClick={() => void changeExecution({ ...execution, mode: id })}
+                        >
+                          <span className="v07-exec-copy">
+                            <strong>{label}</strong>
+                            <small>{desc}</small>
+                          </span>
+                          {active && <Icon name="check" size={14} className="v07-exec-check" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={'v07-header-btn' + (inspectorOpen ? ' active' : '')}
+            aria-label="Abrir Inspector"
+            aria-pressed={inspectorOpen}
+            title="Alternar Inspector"
+            onClick={() => {
+              if (panel !== 'conversation' && !inspectorOpen) {
+                setPanel('conversation');
+                setInspectorOpen(true);
+                return;
+              }
+              setInspectorOpen(x => !x);
+            }}
+          >
+            <Icon name="panel" size={14} />
+            <span>Inspector</span>
+          </button>
+        </div>
       </header>
 
       <div className="v05-shell">
         <aside className={'sidebar ' + (!sidebarOpen ? 'collapsed' : '')}>
           <div className="nav-top">
-            <button className="nav-btn primary-new" title="Nova conversa" onClick={resetConversation}>
-              <Icon name="plus" />
+            <button type="button" className="nav-btn primary-new" onClick={resetConversation}>
+              <Icon name="plus" size={16} />
               <span>Nova sessão</span>
             </button>
-            <button className="nav-btn" title="Pesquisa universal (Ctrl+K)" onClick={() => setPaletteOpen(true)}>
-              <Icon name="search" />
-              <span>Pesquisar (Ctrl+K)</span>
+            <button type="button" className="nav-btn" onClick={() => setPaletteOpen(true)}>
+              <Icon name="search" size={15} />
+              <span>Procurar</span>
+              <kbd className="v07-side-kbd">Ctrl+K</kbd>
             </button>
-            {navButton('projects', 'Projetos', 'folder')}
-            {navButton('agents', 'Agentes', 'chat')}
+            <button
+              type="button"
+              className={'nav-btn v07-more-toggle' + (isMoreActive ? ' active' : '')}
+              aria-expanded={moreOpen}
+              aria-label="Mais"
+              onClick={() => setMoreOpen(v => !v)}
+            >
+              <Icon name="more" size={16} />
+              <span>Mais</span>
+              <Icon name={moreOpen ? 'chevron-down' : 'chevron-right'} size={13} className="v07-more-chevron" />
+            </button>
+            {moreOpen && (
+              <div className="v07-more-list" role="group" aria-label="Mais áreas">
+                {navButton('projects', 'Projetos', 'folder')}
+                {navButton('agents', 'Agentes', 'chat')}
+                {navButton('prompts', 'Prompts', 'book')}
+                {navButton('skills', 'Skills', 'sparkles')}
+                {navButton('memory', 'Memória', 'brain')}
+                {navButton('learning', 'Evolution', 'chart')}
+                {navButton('mcp', 'Integrações', 'plug')}
+                {navButton('automations', 'Automações', 'refresh')}
+                {navButton('tools', 'Ferramentas', 'tools')}
+              </div>
+            )}
           </div>
 
           <div className="sidebar-sessions">
@@ -927,17 +1356,20 @@ function Kutter() {
             {favorites.length > 0 && (
               <>
                 <div className="side-section-title">
-                  <Icon name="star" size={14} /> Fixados
+                  <Icon name="star" size={13} /> Fixados
                 </div>
                 {favorites.map(s => sessionButton(s, true))}
               </>
             )}
             <div className="side-section-title">
-              Sessões <span className="muted-count">{sessions.length}</span>
+              <span>Sessões</span>
+              {sessions.length > 0 && <span className="muted-count">{sessions.length}</span>}
               <button
-                className="icon-btn"
-                style={{ marginLeft: 'auto' }}
+                type="button"
+                className={'icon-btn v07-filter-toggle' + (searchOpen ? ' active' : '')}
+                style={{ marginLeft: sessions.length > 0 ? 4 : 'auto' }}
                 title="Filtrar lista de sessões"
+                aria-label="Filtrar lista de sessões"
                 onClick={() => setSearchOpen(v => !v)}
               >
                 <Icon name="search" size={12} />
@@ -946,43 +1378,47 @@ function Kutter() {
             {groups.map(([path, items]) => (
               <div key={path} className="project-group">
                 <button
+                  type="button"
                   className="project-heading"
                   title={path}
                   aria-expanded={!collapsedGroups[path]}
                   onClick={() => setCollapsedGroups(prev => ({ ...prev, [path]: !prev[path] }))}
                 >
-                  <Icon name={collapsedGroups[path] ? 'chevron-right' : 'chevron-down'} size={14} />
-                  <Icon name="folder" size={15} />
+                  <Icon name={collapsedGroups[path] ? 'chevron-right' : 'chevron-down'} size={13} />
+                  <Icon name="folder" size={14} />
                   <span>{folderName(path)}</span>
                   <small>{items.length}</small>
                 </button>
                 {!collapsedGroups[path] && items.map(s => sessionButton(s))}
               </div>
             ))}
-            {!sessions.length && <p className="sidebar-hint">Suas conversas aparecerão aqui, organizadas por projeto.</p>}
-          </div>
-
-          <div className="v05-intelligence">
-            <div className="side-section-title">Inteligência</div>
-            {navButton('prompts', 'Prompts', 'book')}
-            {navButton('skills', 'Skills', 'book')}
-            {navButton('memory', 'Memória', 'brain')}
-            {navButton('learning', 'Evolution', 'refresh')}
-            {navButton('mcp', 'Integrações', 'plug')}
-            {navButton('automations', 'Automações', 'refresh')}
+            {!sessions.length && <p className="sidebar-hint">Suas sessões aparecerão aqui, agrupadas por pasta.</p>}
           </div>
 
           <div className="sidebar-bottom">
-            {navButton('settings', 'Configurações', 'settings')}
             <button
+              type="button"
               className="v05-profile"
+              data-initial={(userName.trim()[0] || 'U').toUpperCase()}
               title="Abrir perfil"
               onClick={() => {
                 setPanel('settings');
                 setSettingsSection('Perfil');
               }}
             >
-              {userName}
+              <span className="v07-profile-name">{userName}</span>
+            </button>
+            <button
+              type="button"
+              className={'v07-side-settings-btn' + (panel === 'settings' ? ' active' : '')}
+              aria-label="Configurações"
+              title="Configurações"
+              onClick={() => {
+                setPanel('settings');
+                setError('');
+              }}
+            >
+              <Icon name="settings" size={15} />
             </button>
           </div>
         </aside>
@@ -1000,16 +1436,6 @@ function Kutter() {
         )}
 
         <main className="main">
-          <header className="topbar">
-            <div className="topbar-title">
-              <span>{panelLabels[panel]}</span>
-              <small>{panel === 'conversation' && (session ? folderName(session.workspace) : 'Open Intelligence Harness')}</small>
-            </div>
-            <small className="safe-mode">
-              <Icon name="shield" size={14} /> Modo seguro
-            </small>
-          </header>
-
           {panel === 'conversation' && (
             <>
               <section
@@ -1019,10 +1445,73 @@ function Kutter() {
                 aria-label="Conversa"
               >
                 {!messages.length && (
-                  <div className="welcome">
-                    <span className="welcome-mark">K</span>
-                    <h1>O que vamos construir hoje?</h1>
-                    <p>Sua inteligência. Seus projetos. Suas regras. Selecione um modelo e escreva sua mensagem ou arraste arquivos.</p>
+                  <div className="v07-empty-stage">
+                    <div className="v07-empty-head">
+                      <span className="welcome-mark v07-empty-mark" aria-hidden="true">
+                        K
+                      </span>
+                    </div>
+                    <div className="v07-empty-card" role="group" aria-label="Selecionar ambiente de trabalho">
+                      <div className="v07-ws-list">
+                        {quickWorkspaces.map(item => {
+                          const isCurrent =
+                            Boolean(workspace) &&
+                            item.path.replace(/[\\/]+$/, '').toLowerCase() === workspace.replace(/[\\/]+$/, '').toLowerCase();
+                          return (
+                            <button
+                              key={item.path}
+                              type="button"
+                              className={'v07-ws-option' + (isCurrent ? ' active' : '')}
+                              disabled={working}
+                              onClick={() => {
+                                if (session && session.workspace !== item.path) {
+                                  setSession(null);
+                                  setMessages([]);
+                                  setTraceEvents([]);
+                                  setTraceImages({});
+                                  setSelectedEventId(null);
+                                }
+                                setWorkspace(item.path);
+                                setError('');
+                              }}
+                            >
+                              <Icon name="folder" size={15} />
+                              <span className="v07-ws-name">{item.label}</span>
+                              {isCurrent && <Icon name="check" size={14} className="v07-ws-check" />}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        className="v07-ws-choose"
+                        disabled={working}
+                        onClick={() => void chooseFolder()}
+                      >
+                        <span>Escolher pasta</span>
+                        <Icon name="chevron-down" size={13} />
+                      </button>
+                    </div>
+
+                    <button
+                      type="button"
+                      className={'v07-empty-mode-pill perm-' + execution.permission + (execution.permission === 'auto' ? ' is-auto' : '')}
+                      disabled={working || executionSaving}
+                      onClick={() => {
+                        const nextPerm = execution.permission === 'auto' ? 'ask' : 'auto';
+                        void changeExecution({ ...execution, permission: nextPerm });
+                      }}
+                    >
+                      <Icon name="bolt" size={14} />
+                      <span>
+                        {execution.permission === 'auto' ? (
+                          <strong>Modo automático ativo</strong>
+                        ) : (
+                          'Ativar modo automático'
+                        )}
+                      </span>
+                      <span className={'v07-perm-dot perm-' + execution.permission} aria-hidden="true" />
+                    </button>
                   </div>
                 )}
 
@@ -1194,57 +1683,61 @@ function Kutter() {
                     </div>
                   )}
 
-                  <textarea
-                    ref={draftRef}
-                    aria-label="Mensagem para o Kutter"
-                    rows={2}
-                    placeholder="Digite sua tarefa… Arraste arquivos aqui ou cole imagens com Ctrl+V"
-                    value={draft}
-                    onChange={e => setDraft(e.target.value)}
-                    onPaste={e => {
-                      const files = Array.from(e.clipboardData?.files || []);
-                      if (files.length) {
+                  <div className="v07-composer-input-row">
+                    <button
+                      type="button"
+                      className="icon-btn v07-plus-btn"
+                      aria-label="Anexar arquivo"
+                      title="Anexar arquivo (seletor, arraste ou Ctrl+V)"
+                      disabled={working}
+                      onClick={() => fileInputRef.current?.click()}
+                      onContextMenu={e => {
                         e.preventDefault();
-                        void handleFilesUpload(files);
-                      }
-                    }}
-                    onKeyDown={e => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        void send();
-                      }
-                    }}
-                    maxLength={20000}
-                  />
+                        setAttachOpen(v => !v);
+                      }}
+                    >
+                      <Icon name="plus" size={17} />
+                    </button>
+                    <textarea
+                      ref={draftRef}
+                      aria-label="Mensagem para o Kutter"
+                      rows={2}
+                      placeholder="Descreva uma tarefa ou faça uma pergunta…"
+                      value={draft}
+                      onChange={e => setDraft(e.target.value)}
+                      onPaste={e => {
+                        const files = Array.from(e.clipboardData?.files || []);
+                        if (files.length) {
+                          e.preventDefault();
+                          void handleFilesUpload(files);
+                        }
+                      }}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          void send();
+                        }
+                      }}
+                      maxLength={20000}
+                    />
+                  </div>
 
                   <div className="composer-controls">
                     <div className="composer-controls-left">
-                      <button
-                        className="icon-btn"
-                        aria-label="Anexar arquivo"
-                        title="Anexar arquivo (seletor, arraste ou Ctrl+V)"
-                        disabled={working}
-                        onClick={() => fileInputRef.current?.click()}
-                        onContextMenu={e => {
-                          e.preventDefault();
-                          setAttachOpen(v => !v);
-                        }}
-                      >
-                        <Icon name="plus" />
-                      </button>
                       <label className="compact-field">
                         <span>Provedor</span>
                         <select
                           aria-label="Provedor"
                           value={provider}
                           onChange={e => {
+                            clearContextEstimate();
                             setProvider(e.target.value);
                             setModel('');
                             setEffort('');
                           }}
                           disabled={loadingModels}
                         >
-                          <option value="">Escolher</option>
+                          <option value="">Provedor</option>
                           {providers.map(x => (
                             <option key={x.id} value={x.id}>
                               {x.label}
@@ -1258,12 +1751,13 @@ function Kutter() {
                           aria-label="Modelo"
                           value={model}
                           onChange={e => {
+                            clearContextEstimate();
                             setModel(e.target.value);
                             setEffort('');
                           }}
                           disabled={!provider || loadingModels}
                         >
-                          <option value="">Escolher</option>
+                          <option value="">Modelo</option>
                           {providerModels.map(x => (
                             <option key={x.id} value={x.id} disabled={!x.online}>
                               {x.label}
@@ -1272,50 +1766,161 @@ function Kutter() {
                           ))}
                         </select>
                       </label>
-                      <label className="compact-field effort-field" title={settingsLabel}>
+                      <label className="compact-field effort-field">
                         <span>Thinking</span>
                         <select aria-label="Thinking" value={effort} onChange={e => setEffort(e.target.value)} disabled={!selected?.thinkingSupported}>
-                          <option value="">{selected?.thinkingSupported ? 'Padrão' : 'N/D'}</option>
+                          <option value="">{selected?.thinkingSupported ? 'Thinking: Padrão' : 'Thinking: N/D'}</option>
                           {selected?.effortLevels.map(level => (
                             <option key={level} value={level}>
-                              {({ low: 'Baixo', medium: 'Médio', high: 'Alto', xhigh: 'Extra alto', minimal: 'Mínimo' } as Record<string, string>)[level] || level}
+                              {(
+                                {
+                                  none: 'Desligado',
+                                  minimal: 'Mínimo',
+                                  low: 'Baixo',
+                                  medium: 'Médio',
+                                  high: 'Alto',
+                                  xhigh: 'Extra alto',
+                                  max: 'Máximo',
+                                  thinking: 'Ativado'
+                                } as Record<string, string>
+                              )[level] || level}
                             </option>
                           ))}
                         </select>
                       </label>
-                      {contextTokens != null && (
+                    </div>
+                    <div className="composer-controls-right">
+                      <div className="v07-ctx-wrap">
                         <button
-                          className="v07-token-pill"
-                          title="Contexto estimado (clique para abrir o Context Inspector)"
+                          type="button"
+                          className={'v07-token-pill level-' + contextBarLevel}
+                          data-context-pill="1"
+                          data-model-id={selected?.id || ''}
+                          data-context-source={selected?.contextSource || 'unavailable'}
+                          aria-label="Janela de contexto"
                           onClick={() => {
                             setInspectorTab('context');
                             setInspectorOpen(true);
                           }}
                         >
-                          ≈ {contextTokens.toLocaleString('pt-BR')} tok
+                          <span className="v07-ctx-text">
+                            {!selected
+                              ? 'Escolha um modelo'
+                              : contextCapacity != null
+                              ? `${contextUsed != null ? '≈ ' + contextUsed.toLocaleString('pt-BR') : 'N/D'} / ${contextCapacity.toLocaleString('pt-BR')} tokens`
+                              : `${contextUsed != null ? '≈ ' + contextUsed.toLocaleString('pt-BR') : 'N/D'} / N/D`}
+                          </span>
+                          {selected && contextPercent != null && (
+                            <span className="v07-ctx-pct">
+                              {contextPercent >= 10
+                                ? Math.round(contextPercent)
+                                : contextPercent.toLocaleString('pt-BR', { maximumFractionDigits: 1 })}
+                              %
+                            </span>
+                          )}
+                          {selected && contextRemaining != null && contextRemaining < 0 && (
+                            <span className="v07-ctx-rem">
+                              {'excesso ≈ ' + Math.abs(contextRemaining).toLocaleString('pt-BR')}
+                            </span>
+                          )}
+                          {selected && contextCapacity != null && (
+                            <span className="v07-ctx-bar" aria-hidden="true">
+                              <span
+                                className={'v07-ctx-bar-fill ' + contextBarLevel}
+                                style={{
+                                  width:
+                                    contextPercent == null
+                                      ? '0%'
+                                      : Math.min(100, Math.max(contextPercent > 0 ? 2 : 0, contextPercent)) + '%'
+                                }}
+                              />
+                            </span>
+                          )}
                         </button>
-                      )}
-                    </div>
-                    <div className="composer-controls-right">
-                      <button className="icon-btn" title="Anexar caminho do projeto" aria-label="Anexar caminho do projeto" onClick={() => setAttachOpen(v => !v)}>
-                        <Icon name="file" size={16} />
+
+                        <div className="v07-ctx-popover" role="tooltip">
+                          <div className="v07-ctx-pop-head">
+                            <strong>Janela de contexto</strong>
+                            <span>
+                              {!selected
+                                ? 'N/D'
+                                : contextCapacity != null
+                                ? `${contextUsed != null ? '≈ ' + contextUsed.toLocaleString('pt-BR') : 'N/D'} / ${contextCapacity.toLocaleString('pt-BR')}`
+                                : contextUsed != null
+                                ? `≈ ${contextUsed.toLocaleString('pt-BR')} / N/D`
+                                : 'N/D'}
+                            </span>
+                          </div>
+                          <div className="v07-ctx-pop-track" aria-hidden="true">
+                            <span
+                              className={'v07-ctx-bar-fill ' + contextBarLevel}
+                              style={{
+                                width:
+                                  !selected || contextPercent == null
+                                    ? '0%'
+                                    : Math.min(100, Math.max(contextPercent > 0 ? 2 : 0, contextPercent)) + '%'
+                              }}
+                            />
+                          </div>
+                          {selected ? (
+                            <div className="v07-ctx-pop-meta">
+                              <div>
+                                {contextPercent != null
+                                  ? `${
+                                      contextPercent >= 10
+                                        ? Math.round(contextPercent)
+                                        : contextPercent.toLocaleString('pt-BR', { maximumFractionDigits: 1 })
+                                    }% utilizado`
+                                  : 'Capacidade não anunciada'}
+                                {contextRemaining != null
+                                  ? contextRemaining >= 0
+                                    ? ` · restante ≈ ${contextRemaining.toLocaleString('pt-BR')} tokens`
+                                    : ` · excesso ≈ ${Math.abs(contextRemaining).toLocaleString('pt-BR')} tokens`
+                                  : ''}
+                              </div>
+                              <div>Fonte: {contextSourceLabel(selected.contextSource)}</div>
+                              <div>
+                                Envio: {contextUsed != null ? '≈ ' + contextUsed.toLocaleString('pt-BR') : 'N/D'}
+                                {contextPlanningTokens != null && contextPlanningTokens !== contextUsed
+                                  ? ` · Planejamento: ≈ ${contextPlanningTokens.toLocaleString('pt-BR')}`
+                                  : ''}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="v07-ctx-pop-meta">
+                              <div>Selecione um provedor e modelo para ver a capacidade e o uso estimado.</div>
+                            </div>
+                          )}
+                          <div className="v07-ctx-pop-foot">Clique para abrir o Context Inspector</div>
+                        </div>
+                      </div>
+
+                      <button
+                        type="button"
+                        className="icon-btn"
+                        title="Anexar caminho do projeto"
+                        aria-label="Anexar caminho do projeto"
+                        onClick={() => setAttachOpen(v => !v)}
+                      >
+                        <Icon name="file" size={15} />
                       </button>
-                      <button className="icon-btn" title="Ferramentas manuais" aria-label="Ferramentas" onClick={() => setPanel('tools')}>
-                        <Icon name="tools" size={18} />
+                      <button type="button" className="icon-btn" title="Ferramentas manuais" aria-label="Ferramentas" onClick={() => setPanel('tools')}>
+                        <Icon name="tools" size={16} />
                       </button>
                       {working ? (
-                        <button className="send-btn" title="Cancelar execução" aria-label="Cancelar execução" disabled={!job} onClick={() => void cancelChat()}>
+                        <button type="button" className="send-btn" title="Cancelar execução" aria-label="Cancelar execução" disabled={!job} onClick={() => void cancelChat()}>
                           ■
                         </button>
                       ) : (
                         <button
+                          type="button"
                           className="send-btn"
                           title="Enviar mensagem"
                           aria-label="Enviar mensagem"
                           disabled={!draft.trim() || !selected?.online || !workspace}
                           onClick={() => void send()}
                         >
-                          <Icon name="arrow-up" size={18} />
+                          <Icon name="arrow-up" size={16} />
                         </button>
                       )}
                     </div>
@@ -1323,37 +1928,76 @@ function Kutter() {
                 </div>
 
                 <div className="composer-foot">
-                  <button className="workspace-pill" title={workspace || 'Selecione pasta'} aria-label="Selecionar pasta do projeto" disabled={working} onClick={() => void chooseFolder()}>
-                    <Icon name="folder" size={14} />
-                    <span>{folderName(workspace)}</span>
-                    <Icon name="chevron-down" size={13} />
-                  </button>
-                  <span className="composer-meta" />
-                  <select aria-label="Modo" value={execution.mode} disabled={working || executionSaving} onChange={e => void changeExecution({ ...execution, mode: e.target.value })}>
-                    {modes.map(([v, t]) => (
-                      <option key={v} value={v}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                  <select aria-label="Permissões" value={execution.permission} disabled={working || executionSaving} onChange={e => void changeExecution({ ...execution, permission: e.target.value })}>
-                    {permissions.map(([v, t]) => (
-                      <option key={v} value={v}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    className="quiet-link"
-                    onClick={() => {
-                      setShowExperimental(!showExperimental);
-                      setProvider('');
-                      setModel('');
-                      setEffort('');
-                    }}
-                  >
-                    {showExperimental ? 'Apenas rotas do plano' : 'Exibir rotas experimentais'}
-                  </button>
+                  <div className="v07-foot-left">
+                    <button
+                      type="button"
+                      className="workspace-pill"
+                      title={workspace || 'Selecione pasta'}
+                      aria-label="Selecionar pasta do projeto"
+                      disabled={working}
+                      onClick={() => void chooseFolder()}
+                    >
+                      <Icon name="folder" size={13} />
+                      <span>{folderName(workspace)}</span>
+                      <Icon name="chevron-down" size={12} />
+                    </button>
+                    <span className={'v07-route-status' + (routeOnline ? ' online' : '')}>
+                      {routeOnline ? '● Online' : '● Offline'}
+                    </span>
+                    <button
+                      type="button"
+                      className="icon-btn v07-refresh-btn"
+                      title="Atualizar catálogo"
+                      aria-label="Atualizar modelos"
+                      disabled={loadingModels}
+                      onClick={() => void refreshModels()}
+                    >
+                      <Icon name="refresh" size={12} />
+                    </button>
+                  </div>
+
+                  <div className="v07-foot-right">
+                    <select
+                      className="v07-foot-pill"
+                      aria-label="Modo"
+                      value={execution.mode}
+                      disabled={working || executionSaving}
+                      onChange={e => void changeExecution({ ...execution, mode: e.target.value })}
+                    >
+                      {modes.map(([v, t]) => (
+                        <option key={v} value={v}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      className={'v07-foot-pill perm-' + execution.permission}
+                      aria-label="Permissões"
+                      value={execution.permission}
+                      disabled={working || executionSaving}
+                      onChange={e => void changeExecution({ ...execution, permission: e.target.value })}
+                    >
+                      {permissions.map(([v, t]) => (
+                        <option key={v} value={v}>
+                          {t}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      className={'v07-exp-pill' + (showExperimental ? ' active' : '')}
+                      aria-label={showExperimental ? 'Apenas rotas do plano' : 'Exibir rotas experimentais'}
+                      onClick={() => {
+                        clearContextEstimate();
+                        setShowExperimental(!showExperimental);
+                        setProvider('');
+                        setModel('');
+                        setEffort('');
+                      }}
+                    >
+                      {showExperimental ? 'Rotas do plano' : 'Experimentais'}
+                    </button>
+                  </div>
                 </div>
               </div>
             </>
@@ -1493,6 +2137,8 @@ function Kutter() {
               sessionId={session?.id ?? null}
               workspace={session?.workspace || workspace}
               draft={draft}
+              selectedModel={selected}
+              effort={effort}
               initialTab={inspectorTab}
               onTabChange={setInspectorTab}
               refreshKey={inspectorRevision}
@@ -1519,15 +2165,6 @@ function Kutter() {
           </aside>
         )}
       </div>
-
-      <footer className="v05-footer">
-        <span>{status}</span>
-        <span className="status-txt">{routeOnline ? '● Provedor conectado' : 'Sem rotas online'}</span>
-        <button title="Atualizar catálogo" aria-label="Atualizar modelos" onClick={() => void refreshModels()}>
-          <Icon name="refresh" size={13} />
-        </button>
-        <span>V07</span>
-      </footer>
 
       {showWizard && config && (
         <OnboardingWizardV07

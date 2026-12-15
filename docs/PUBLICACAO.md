@@ -1,24 +1,13 @@
-# Edição pública V08 — preparação e sincronização
+# Edição pública — atualização V08
 
-O repositório público tem histórico independente. A árvore foi preparada por lista de inclusão a partir do código da V07 e do Optimization Engine. Nenhum histórico Git anterior, banco de dados, conversa, credencial, configuração pessoal, captura de tela antiga, cache ou dependência instalada foi copiado para a distribuição. Os únicos arquivos de imagem são os ícones originais gerados por `scripts/generate-icon.py`.
+A árvore pública mantém histórico independente, porta 1421, diretório KutterDev, catálogo inicial vazio e possibilidade de catálogo externo. A sessão técnica local passou a ser automática, preservando validação de origem, CSRF, escopo de ferramentas e loopback. Foram importadas seletivamente as mudanças de interface CLI-first, favicon, contexto por modelo e metadados de Thinking, sem importar contas, catálogos pessoais ou dados de produção.
 
-## Portabilidade e isolamento
+As 16 imagens em docs/images foram capturadas da aplicação compilada em uma instância isolada, com provedor HTTP sintético e projeto de demonstração. Caminhos locais foram ocultados. O ensaio visual detectou e corrigiu um limite de eventos do Inspector (250 solicitado, 200 permitido).
 
-- Porta padrão 1421; cookie de autenticação independente.
-- Diretório padrão de dados KutterDev, separado de instalações anteriores. Não apontar KUTTER_DATA_DIR para dados de outra instalação sem autorização.
-- Catálogo de rotas inicial vazio. Metadados próprios opcionais em arquivo externo apontado por KUTTER_CATALOG_PATH. Fixtures de testes são independentes de contas.
-- Modelos descobertos são mostrados quando não há rotas auditadas; continuam identificados como experimentais.
-- Configuração e verificação de APIs externas existem; inferência direta continua pendente. O transporte utiliza router local compatível.
+## Validação
+- Build web: aprovado.
+- 141 testes automatizados: aprovados após adaptar a expectativa ao catálogo de fixture público.
+- Schema regenerado e verificado; segurança Git verificada.
+- Capturas no Chrome: 16, sem erros de página coletados.
 
-## Homologação
-
-Instalação nova com npm ci --ignore-scripts; 137 testes aprovados, schema e segurança Git verificados; build web aprovado. Teste visual V07 com router sintético aprovado, incluindo perfil, Thinking, persistência, pesquisa e Studios. Teste sem router disponível: perfil configurado, nenhuma sessão ou modelo inicial, zero inferências e erros de página. Teste HTTP do Optimization Engine: 11 chamadas sintéticas, uma consulta de catálogo, estimativa final de 26.716 para 5.595 tokens. Não é medição de economia real de provedor.
-
-Auditoria npm reportou zero vulnerabilidades conhecidas no momento da preparação. Licença MIT cobre o código original; dependências mantêm licenças próprias. OpenCode é creditado e não é distribuído como binário. Não há homologação completa de todas as plataformas, de todas as rotas nativas ou de binários Rust.
-
-## Atualizações futuras
-
-1. Trabalhe na árvore pública ou importe seletivamente arquivos de código e documentação da implementação privada. Nunca importe .git, configurações reais, dados, logs, capturas ou arquivos ignorados.
-2. Revise o diff, URLs, metadados, referências pessoais, segredos e licenças. Verifique arquivos novos e o índice Git antes de cada commit.
-3. Execute npm run verify, npm run web:build e os testes integrados pertinentes usando dados temporários e provedores sintéticos.
-4. Commit e push somente a partir desta árvore pública. Não adicione o remoto público à instalação privada nem publique seu histórico.
+Não confundir testes sintéticos com homologação de todos os provedores ou automação completa. Preservar os remotos públicos existentes, revisar alterações e capturas antes de publicar, nunca importar credenciais, histórico privado, logs, bancos, caches ou backups.

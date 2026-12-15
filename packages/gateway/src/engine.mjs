@@ -5,12 +5,90 @@ import { dirname, isAbsolute, relative, resolve, join, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { CatalogCache } from './optimization.mjs';
 
-const allowedEffort = new Set(['minimal', 'low', 'medium', 'high', 'xhigh']);
+export const HARNESS_CONTEXT_LIMITS = Object.freeze({
+  maxMessages: 30,
+  maxMessageChars: 20000,
+  maxUserDraftAndAttachmentsChars: 20000,
+  historyBudgetChars: 24000,
+  maxHistoryMessages: 16,
+  optionalMemoryBudgetChars: 6000,
+  recallBudgetChars: 6000
+});
+const positiveInt = value => (typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null);
+const advertisedContext = item => {
+  if (!item || typeof item !== 'object') return null;
+  for (const candidate of [
+    item?.capabilities?.contextWindow,
+    item?.capabilities?.context_window,
+    item?.capabilities?.contextLength,
+    item?.capabilities?.context_length,
+    item?.context_window,
+    item?.context_length,
+    item?.contextWindow,
+    item?.max_context_tokens
+  ]) {
+    const parsed = positiveInt(candidate);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+};
+const advertisedMaxOutput = item => {
+  if (!item || typeof item !== 'object') return null;
+  for (const candidate of [
+    item?.capabilities?.maxOutput,
+    item?.capabilities?.max_output,
+    item?.capabilities?.maxOutputTokens,
+    item?.capabilities?.max_output_tokens,
+    item?.max_output_tokens,
+    item?.maxOutput
+  ]) {
+    const parsed = positiveInt(candidate);
+    if (parsed !== null) return parsed;
+  }
+  return null;
+};
+function resolveContextInfo(candidate, found) {
+  const verified = positiveInt(candidate?.contextVerified);
+  const liveCtx = advertisedContext(found);
+  const catalogCtx = positiveInt(candidate?.context);
+  let context = null;
+  let contextSource = 'unavailable';
+  if (verified !== null) {
+    context = verified;
+    contextSource = 'verified';
+  } else if (liveCtx !== null) {
+    context = liveCtx;
+    contextSource = 'advertised';
+  } else if (catalogCtx !== null) {
+    context = catalogCtx;
+    contextSource = 'local-catalog';
+  }
+  const liveOut = advertisedMaxOutput(found);
+  const catalogOut = positiveInt(candidate?.maxOutput);
+  let maxOutput = null;
+  let maxOutputSource = 'unavailable';
+  if (liveOut !== null) {
+    maxOutput = liveOut;
+    maxOutputSource = 'advertised';
+  } else if (catalogOut !== null) {
+    maxOutput = catalogOut;
+    maxOutputSource = 'local-catalog';
+  }
+  return { context, contextSource, maxOutput, maxOutputSource };
+}
+
+const allowedEffort = new Set(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'thinking']);
 // Router capability metadata declares format, not measured thinking quality.
-// Offer only conservative OpenAI-style choices when provider advertises reasoning.
+// Prefer explicit thinkingLevels advertised by the local router; otherwise keep
+// conservative OpenAI-style choices only when provider advertises openai format.
 const advertisedStreamUsage=item=>item?.capabilities?.streamUsage===true||Array.isArray(item?.supported_parameters)&&item.supported_parameters.includes('stream_options');
-const advertisedEffort = item => item?.capabilities?.reasoning === true &&
-  item?.capabilities?.thinkingFormat === 'openai' ? ['low','medium','high'] : [];
+const advertisedEffort = item => {
+  if (item?.capabilities?.reasoning !== true) return [];
+  if (Array.isArray(item?.capabilities?.thinkingLevels)) {
+    return [...new Set(item.capabilities.thinkingLevels.filter(x => allowedEffort.has(x)))];
+  }
+  return item?.capabilities?.thinkingFormat === 'openai' ? ['low', 'medium', 'high'] : [];
+};
 const safeModel = new RegExp('^[A-Za-z0-9_@./:+-]{1,160}$');
 const safeID = /^[a-zA-Z0-9][\w.:-]{0,127}$/;
 const maxRead = 1024 * 1024;
@@ -231,12 +309,14 @@ export class NoniClient {
         const found = live.get(candidate.id);
         const verified = Array.isArray(candidate.effortLevelsVerified) ? candidate.effortLevelsVerified.filter(x => allowedEffort.has(x)) : [];
         const levels = verified.length ? verified : advertisedEffort(found);
+        const ctxInfo = resolveContextInfo(candidate, found);
         rows.push({
           id: candidate.id, label: candidate.label, providerId: group.id, provider: group.label,
           source: 'audit', auditStatus: candidate.auditStatus === 'APPROVED' ? 'approved' : 'smoke',
           online: !!found, thinkingSupported: !!found && levels.length > 0,
           effortLevels: !!found ? levels : [], effortStatus: verified.length ? 'verified' : levels.length ? 'advertised' : 'unavailable',
-          vision: found?.capabilities?.vision===true, streamUsage: advertisedStreamUsage(found), context: candidate.context || null
+          vision: found?.capabilities?.vision===true, streamUsage: advertisedStreamUsage(found),
+          ...ctxInfo
         });
         live.delete(candidate.id);
       }
@@ -244,11 +324,13 @@ export class NoniClient {
     for (const [id, item] of live) {
       const prefix = id.includes('/') ? id.split('/')[0] : (item.owned_by === 'combo' ? 'combos' : item.owned_by || 'other');
       const providerId = /^[a-z0-9-]{1,50}$/.test(prefix) ? prefix : 'other';
+      const ctxInfo = resolveContextInfo(null, item);
       rows.push({
         id, label: id, providerId, provider: providerId === 'combos' ? 'Combos (Noni)' : providerId,
         source: 'live', auditStatus: 'experimental', online: true, vision:item?.capabilities?.vision===true, streamUsage:advertisedStreamUsage(item),
         thinkingSupported: advertisedEffort(item).length > 0,
-        effortLevels: advertisedEffort(item), effortStatus: advertisedEffort(item).length ? 'advertised' : 'unavailable', context: null
+        effortLevels: advertisedEffort(item), effortStatus: advertisedEffort(item).length ? 'advertised' : 'unavailable',
+        ...ctxInfo
       });
     }
     return {value:rows,cacheable};

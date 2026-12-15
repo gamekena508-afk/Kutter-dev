@@ -525,7 +525,7 @@ export function ProjectsHubV07({
               <select value={permission} onChange={e => setPermission(e.target.value)}>
                 <option value="ask">Pedir permissão</option>
                 <option value="edits">Aceitar edições</option>
-                <option value="auto">Automático no escopo</option>
+                <option value="auto">Modo automático</option>
                 <option value="readonly">Somente leitura</option>
               </select>
             </label>
@@ -909,7 +909,7 @@ export function SettingsV07({
                   <select value={autonomy} onChange={e => setAutonomy(e.target.value as any)}>
                     <option value="ask">Pedir permissão</option>
                     <option value="edits">Aceitar edições</option>
-                    <option value="auto">Automático no escopo</option>
+                    <option value="auto">Modo automático</option>
                     <option value="readonly">Somente leitura</option>
                   </select>
                 </label>
@@ -948,29 +948,10 @@ export function SettingsV07({
                   Abrir assistente de configuração inicial
                 </button>
               </div>
-              <hr className="v07-divider" />
-              <p className="studio-caption">Atalhos para áreas dedicadas (sem interfaces duplicadas):</p>
-              <div className="v07-shortcuts-row">
-                <button className="subtle-action" onClick={() => onNavigate('projects')}>
-                  Projetos
-                </button>
-                <button className="subtle-action" onClick={() => onNavigate('agents')}>
-                  Agentes
-                </button>
-                <button className="subtle-action" onClick={() => onNavigate('mcp')}>
-                  Integrações (MCP / Plugins)
-                </button>
-                <button className="subtle-action" onClick={() => onNavigate('memory')}>
-                  Memória
-                </button>
-                <button className="subtle-action" onClick={() => onNavigate('automations')}>
-                  Automações
-                </button>
-              </div>
             </>
           )}
 
-          {section === 'Provedores e modelos' && (
+          {activeSection === 'Provedores e modelos' && (
             <>
               <p>
                 {liveCount} rotas online · modelo ativo: <strong>{selectedModel || 'nenhum'}</strong>
@@ -1081,7 +1062,7 @@ export function SettingsV07({
             </>
           )}
 
-          {section === 'Permissões' && (
+          {activeSection === 'Permissões' && (
             <>
               <label className="studio-label">
                 Modo da sessão
@@ -1106,7 +1087,7 @@ export function SettingsV07({
                 >
                   <option value="ask">Pedir permissão</option>
                   <option value="edits">Aceitar edições</option>
-                  <option value="auto">Automático no escopo</option>
+                  <option value="auto">Modo automático</option>
                   <option value="readonly">Somente leitura</option>
                 </select>
               </label>
@@ -1116,10 +1097,16 @@ export function SettingsV07({
             </>
           )}
 
-          {section === 'Atalhos' && (
+          {activeSection === 'Atalhos' && (
             <ul>
               <li>
                 <strong>Ctrl + K:</strong> Pesquisa universal e comandos rápidos
+              </li>
+              <li>
+                <strong>Alt + ← / Alt + →:</strong> Voltar e avançar no histórico de navegação
+              </li>
+              <li>
+                <strong>Esc:</strong> Retornar à conversa quando estiver em um painel secundário
               </li>
               <li>
                 <strong>Enter / Shift + Enter:</strong> Enviar mensagem / nova linha
@@ -1133,7 +1120,7 @@ export function SettingsV07({
             </ul>
           )}
 
-          {section === 'Histórico e exportação' && (
+          {activeSection === 'Histórico e exportação' && (
             <>
               <div className="studio-actions">
                 <button
@@ -1169,7 +1156,7 @@ export function SettingsV07({
             </>
           )}
 
-          {section === 'Uso e diagnóstico' && (
+          {activeSection === 'Uso e diagnóstico' && (
             <>
               <p>
                 Estado: {status} · Pasta ativa: {workspace || 'N/D'}
@@ -1189,7 +1176,7 @@ export function SettingsV07({
             </>
           )}
 
-          {section === 'Sobre' && (
+          {activeSection === 'Sobre' && (
             <>
               <p>
                 <strong>Kutter V07 — Open Intelligence Harness</strong> (Web Local · Licença MIT).

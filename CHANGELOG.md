@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.0-dev — atualização web CLI-first (2026-12-15)
+
+- Sessão local automática, sem login manual, com proteção de origem e CSRF.
+- Redesign da interface, favicon, seletor de modelos e indicador de janela de contexto.
+- Inspector revisado, incluindo correção do limite de eventos.
+- README e 16 capturas reais em ambiente isolado.
+- 141 testes automatizados aprovados; dados e catálogo público independentes.
+
 ## 0.1.0-dev — primeira edição pública (2026-12-14)
 
 - Web local V07, assistente inicial, perfil e projetos configuráveis.
