@@ -716,6 +716,7 @@ export class NoniClient {
       catalog = JSON.parse(await readFile(this.catalogPath, 'utf8'));
     } catch { /* Development can show live routes when local snapshot is missing. */ }
     const rows = [];
+    const auditedOnly = new Set((catalog.providers || []).filter(group => group.onlyAuditedModels === true).map(group => group.id));
     for (const group of catalog.providers || []) {
       for (const candidate of group.models || []) {
         if (!safeModel.test(candidate.id)) continue;
@@ -739,6 +740,7 @@ export class NoniClient {
     for (const [id, item] of live) {
       const prefix = id.includes('/') ? id.split('/')[0] : (item.owned_by === 'combo' ? 'combos' : item.owned_by || 'other');
       const providerId = /^[a-z0-9-]{1,50}$/.test(prefix) ? prefix : 'other';
+      if (auditedOnly.has(providerId)) continue;
       const ctxInfo = resolveContextInfo(null, item);
       const capabilityMatrix = this.capabilities.upsertDerived(id, { catalogEntry: null, liveEntry: item });
       rows.push({
