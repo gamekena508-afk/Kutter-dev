@@ -48,7 +48,7 @@ test('V07-04: CentralConfigStore validates, snapshots history, restores, isolate
 
   // Must reject API keys embedded directly in central config
   await assert.rejects(
-    () => store.write({ profile: { personalInstructions: 'use sk-1234567890abcdef123456' } }),
+    () => store.write({ profile: { personalInstructions: 'use sk-FIXTURENOTACREDENTIALV07000000000001' } }),
     /Chaves de API\/segredos/
   );
 
@@ -63,13 +63,13 @@ test('V07-04: CentralConfigStore validates, snapshots history, restores, isolate
   assert.equal(restored.config.profile.userName, 'Usuário');
 
   // Secrets stay isolated and never appear in safe export
-  await store.setSecret('demo_api_key', 'sk-secret-va' + 'lue-not-exported');
+  await store.setSecret('demo_api_key', 'sk-fixture-not-a-credential-0000001');
   const secrets = await store.listSecrets();
   assert.equal(secrets.length, 1);
   assert.equal(secrets[0].name, 'demo_api_key');
 
   const safeExport = await store.exportSafe({ stripPrivatePaths: true });
-  assert.ok(!JSON.stringify(safeExport).includes('sk-secret-va' + 'lue-not-exported'));
+  assert.ok(!JSON.stringify(safeExport).includes('sk-fixture-not-a-credential-0000001'));
   assert.deepEqual(safeExport.projects, []);
 });
 
@@ -160,7 +160,7 @@ test('V07-03/05/09/10/11/12/14: Gateway supports sessionless studios, uploads, s
 
 test('V07-17: Public source and example configs contain no hardcoded personal user name', async () => {
   const mainTsx = await readFile(resolve('apps/desktop/src/main.tsx'), 'utf8');
-  assert.ok(!mainTsx.includes('>Pessoa de teste<'), 'Personal name must not be hardcoded in public UI');
+  assert.ok(!mainTsx.includes('>Julian<'), 'Personal name must not be hardcoded in public UI');
   for (const example of ['config/examples/local-ollama.json', 'config/examples/hibrido-equilibrado.json']) {
     const parsed = JSON.parse(await readFile(resolve(example), 'utf8'));
     const validated = validateV07Config(parsed);

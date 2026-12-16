@@ -4,9 +4,17 @@
 
 Kutter é um harness de IA de código aberto (MIT), com interface web local CLI-first. Em vez de esconder a execução atrás de um chat, reúne modelos, contexto, ferramentas, projetos, agentes, Prompts, Skills e memória em um ambiente inspecionável. Foi concebido para aproveitar provedores gratuitos e franquias já disponíveis, sem depender de um único fornecedor.
 
-![Conversa e Inspector na edição pública atual](docs/images/05-inspector-execucao.png)
+![Execução ao vivo na edição pública V09](docs/images/v09/01-interface-v09.png)
 
-*Capturas reais da interface atual, com projeto, provedor e resposta sintéticos em ambiente isolado; caminhos locais ocultados. Não são benchmarks de inferência.*
+*Build público V09 em navegador real, com projeto e respostas de modelo sintéticos, sem dados do operador. As capturas não medem a velocidade de inferência.*
+
+## Captura e análise de uma aba autorizada
+
+Abra o Inspector em **Navegador**, indique uma URL HTTP local e marque a autorização antes de abrir a aba isolada. A ferramenta pode reutilizar essa aba e guardar a captura como artefato da sessão. Com um modelo ativo que anuncia visão, o artefato e a análise reaparecem ao recarregar. O desktop nativo do Windows não é capturado por esse fluxo.
+
+| Artefato e análise após recarregar | Aba autorizada no Inspector |
+|---|---|
+| ![Artefato de imagem e análise visual restaurados](docs/images/v09/02-captura-e-analise.png) | ![Inspector com a prévia da página local autorizada](docs/images/v09/03-navegador-autorizado.png) |
 
 ## Contexto, modelos e execução
 
@@ -31,7 +39,7 @@ Selecione provedor → modelo → Thinking. O indicador mostra a janela anunciad
 | Optimization Engine | Contexto seletivo, deduplicação, prefixos estáveis, Skills sob demanda, cache de catálogo e telemetria observada |
 
 <details>
-<summary>Galeria da interface atual — 16 capturas</summary>
+<summary>Galeria histórica V08 — 16 capturas</summary>
 
 ### Interface inicial
 ![Interface inicial](docs/images/02-interface.png)
@@ -101,11 +109,11 @@ Os dados ficam fora do repositório, em KutterDev no diretório de dados do usu�
 
 ```bash
 npm run verify
-npm run web:build
+node scripts/verify-public-visual-demo.mjs
 node scripts/web-v06-security-e2e.mjs
 ```
 
-Abra issues ou pull requests com evidências reproduzíveis. Não publique segredos, sessões, logs ou configurações reais. Consulte [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md) e [CHANGELOG.md](CHANGELOG.md).
+Abra issues ou pull requests com evidências reproduzíveis. Não publique segredos, sessões, logs ou configurações reais. Consulte [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), [CHANGELOG.md](CHANGELOG.md) e [procedimento de publicação](docs/PUBLICACAO.md).
 
 ## Licença e créditos
 

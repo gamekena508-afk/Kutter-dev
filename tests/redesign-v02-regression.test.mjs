@@ -40,15 +40,15 @@ test('V02 Noni advertises OpenAI effort conditionally and never invents it for a
   globalThis.fetch=async(url,options)=>{
     calls.push({url,options});
     if(url.endsWith('/v1/models'))return {ok:true,json:async()=>({data:[
-      {id:'cx/demo-reasoning',owned_by:'cx',capabilities:{reasoning:true,thinkingFormat:'openai'}},
+      {id:'cx/gpt-5.6-luna',owned_by:'cx',capabilities:{reasoning:true,thinkingFormat:'openai'}},
       {id:'cf/@cf/qwen/qwen2.5-coder-32b-instruct',owned_by:'cf',capabilities:{reasoning:true,thinkingFormat:'qwen'}}
     ]})};
-    return {ok:true,json:async()=>({choices:[{message:{content:'OK'}}],model:'cx/demo-reasoning'})};
+    return {ok:true,json:async()=>({choices:[{message:{content:'OK'}}],model:'cx/gpt-5.6-luna'})};
   };
   try {
     const noni=new NoniClient();
     const all=await noni.models();
-    const luna=all.find(x=>x.id==='cx/demo-reasoning');
+    const luna=all.find(x=>x.id==='cx/gpt-5.6-luna');
     assert.deepEqual(luna.effortLevels,['low','medium','high']);
     assert.equal(luna.effortStatus,'advertised');
     assert.deepEqual(all.find(x=>x.providerId==='cf').effortLevels,[]);

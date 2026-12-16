@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.0-dev — execução ao vivo V09 (2026-12-16)
+
+- Linha do tempo com execução ao vivo, ferramentas, aprovação e resultado observado.
+- Captura de aba local autorizada, artefato por sessão, análise no modelo ativo com visão e restauração ao recarregar.
+- Diagnósticos distintos para alvo indisponível, incompatibilidade de modelo e recusa do operador. A captura nativa do desktop permanece indisponível.
+- Porta 1421, dados KutterDev e catálogo externo preservados; novas demonstrações públicas e 230 testes.
+
 ## 0.1.0-dev — atualização web CLI-first (2026-12-15)
 
 - Sessão local automática, sem login manual, com proteção de origem e CSRF.

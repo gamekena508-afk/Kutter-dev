@@ -1,7 +1,7 @@
 import React from 'react';
 
 export type IconName =
-  'menu'|'panel'|'plus'|'search'|'folder'|'chevron-down'|'chevron-right'|'chevron-left'|
+  'menu'|'panel'|'plus'|'search'|'folder'|'folder-plus'|'lightbulb'|'chevron-down'|'chevron-right'|'chevron-left'|
   'arrow-up'|'arrow-left'|'bolt'|'refresh'|'settings'|'tools'|'chart'|'brain'|'plug'|
   'sparkles'|'star'|'chat'|'shield'|'close'|'more'|'copy'|'check'|'alert'|'sidebar'|
   'file'|'book'|'sun'|'moon';
@@ -14,6 +14,8 @@ const shapes:Record<IconName,React.ReactNode>={
   plus:<path d="M12 5v14M5 12h14"/>,
   search:<><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></>,
   folder:<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10H3z"/>,
+  'folder-plus':<><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6M9 14h6"/></>,
+  lightbulb:<><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.2 1 2v.3h6v-.3c0-.8.4-1.5 1-2A7 7 0 0 0 12 2z"/></>,
   'chevron-down':<path d="m6 9 6 6 6-6"/>,
   'chevron-right':<path d="m9 6 6 6-6 6"/>,
   'chevron-left':<path d="m15 18-6-6 6-6"/>,

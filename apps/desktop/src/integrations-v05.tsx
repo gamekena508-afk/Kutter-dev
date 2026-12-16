@@ -13,6 +13,15 @@ export function IntegrationV05({ kind, rpc, sessionId, workspace, models, onChan
   const [busy, setBusy] = useState(false);
   const [id, setId] = useState('');
   const [url, setUrl] = useState('');
+  const [mcpTransport, setMcpTransport] = useState<'http' | 'stdio'>('http');
+  const [mcpCommand, setMcpCommand] = useState('');
+  const [mcpProcessArgs, setMcpProcessArgs] = useState('[]');
+  const [mcpCwd, setMcpCwd] = useState('');
+  const [mcpProtocol, setMcpProtocol] = useState('auto');
+  const [mcpTasks, setMcpTasks] = useState(true);
+  const [mcpTaskId, setMcpTaskId] = useState('');
+  const [mcpWaitForTask, setMcpWaitForTask] = useState(true);
+  const [mcpTaskInput, setMcpTaskInput] = useState('{}');
   const [name, setName] = useState('');
   const [args, setArgs] = useState('{}');
   const [path, setPath] = useState('');
@@ -127,19 +136,45 @@ export function IntegrationV05({ kind, rpc, sessionId, workspace, models, onChan
       {activeKind === 'mcp' && (
         <>
           <p className="studio-caption">
-            HTTP loopback, sem credenciais automáticas. Chamadas externas exigem autorização explícita e modo compatível.
+            HTTP ou processo local stdio. O cadastro e a conexão exigem confirmação e respeitam a política da sessão.
           </p>
+          <label className="studio-label">Transporte MCP
+            <select aria-label="Transporte MCP" value={mcpTransport} onChange={e => setMcpTransport(e.target.value as 'http' | 'stdio')}>
+              <option value="http">HTTP</option><option value="stdio">Processo local (stdio)</option>
+            </select>
+          </label>
           <label className="studio-label">
             ID do endpoint
             <input aria-label="ID do endpoint" value={id} onChange={e => { setId(e.target.value); setTools([]); }} />
           </label>
-          <label className="studio-label">
-            URL MCP
-            <input aria-label="URL MCP" value={url} onChange={e => setUrl(e.target.value)} placeholder="http://127.0.0.1:PORT/mcp" />
+          {mcpTransport === 'http' ? (
+            <label className="studio-label">URL MCP
+              <input aria-label="URL MCP" value={url} onChange={e => setUrl(e.target.value)} placeholder="http://127.0.0.1:PORT/mcp" />
+            </label>
+          ) : (<>
+            <label className="studio-label">Executável MCP
+              <input aria-label="Executável MCP" value={mcpCommand} onChange={e => setMcpCommand(e.target.value)} placeholder="node" />
+            </label>
+            <label className="studio-label">Argumentos do processo MCP (lista JSON)
+              <textarea aria-label="Argumentos do processo MCP" value={mcpProcessArgs} onChange={e => setMcpProcessArgs(e.target.value)} rows={3} />
+            </label>
+            <label className="studio-label">Diretório de trabalho opcional
+              <input aria-label="Diretório de trabalho MCP" value={mcpCwd} onChange={e => setMcpCwd(e.target.value)} />
+            </label>
+          </>)}
+          <label className="studio-label">Versão de protocolo
+            <select aria-label="Protocolo MCP" value={mcpProtocol} onChange={e => setMcpProtocol(e.target.value)}>
+              <option value="auto">Automática</option><option value="2025-11-25">2025-11-25</option><option value="2026-07-28">2026-07-28</option><option value="2025-06-18">2025-06-18</option>
+            </select>
           </label>
+          <label className="integration-check"><input aria-label="Habilitar Tasks MCP" type="checkbox" checked={mcpTasks} onChange={e => setMcpTasks(e.target.checked)} /> Habilitar Tasks quando suportado pelo servidor</label>
           {confirm}
           <div className="studio-actions">
-            {action('Registrar endpoint', () => integrate('mcp', 'register', { id, url }), true)}
+            {action('Registrar endpoint', () => {
+              const processArgs = mcpTransport === 'stdio' ? JSON.parse(mcpProcessArgs) : [];
+              if (!Array.isArray(processArgs) || processArgs.some(value => typeof value !== 'string')) throw Error('Argumentos devem ser uma lista JSON de textos');
+              return integrate('mcp', 'register', { id, transport: mcpTransport, protocolVersion: mcpProtocol, tasksEnabled: mcpTasks, ...(mcpTransport === 'stdio' ? { command: mcpCommand, args: processArgs, ...(mcpCwd.trim() ? { cwd: mcpCwd.trim() } : {}) } : { url }) });
+            }, true)}
             {action('Conectar MCP', () => integrate('mcp', 'start', { id }), true)}
             {action('Desconectar MCP', () => integrate('mcp', 'stop', { id }))}
             {action('Listar ferramentas MCP', async () => {
@@ -149,8 +184,8 @@ export function IntegrationV05({ kind, rpc, sessionId, workspace, models, onChan
             })}
           </div>
           {data?.endpoints?.map((e: any) => (
-            <button className="studio-history" key={e.id} onClick={() => { setId(e.id); setUrl(e.url); setTools([]); }}>
-              {e.id} · {e.url}
+            <button className="studio-history" key={e.id} onClick={() => { setId(e.id); setUrl(e.url || ''); setMcpTransport(e.transport === 'stdio' ? 'stdio' : 'http'); setMcpCommand(e.command || ''); setMcpProtocol(e.protocolVersion || 'auto'); setTools([]); }}>
+              {e.id} · {e.transport || 'http'}
               <small>{e.status}</small>
             </button>
           ))}
@@ -167,7 +202,20 @@ export function IntegrationV05({ kind, rpc, sessionId, workspace, models, onChan
             Argumentos JSON
             <textarea value={args} onChange={e => setArgs(e.target.value)} rows={3} />
           </label>
-          {action('Executar ferramenta MCP', () => integrate('mcp', 'call', { id, name, args: JSON.parse(args) }), true)}
+          <label className="integration-check"><input aria-label="Aguardar conclusão da Task" type="checkbox" checked={mcpWaitForTask} onChange={e => setMcpWaitForTask(e.target.checked)} /> Aguardar conclusão da Task</label>
+          {action('Executar ferramenta MCP', async () => { const response = await integrate('mcp', 'call', { id, name, args: JSON.parse(args), waitForTask: mcpWaitForTask }); if (response?.task?.taskId) setMcpTaskId(response.task.taskId); return response; }, true)}
+          <h3>Tasks MCP</h3>
+          <label className="studio-label">ID da Task
+            <input aria-label="ID da Task MCP" value={mcpTaskId} onChange={e => setMcpTaskId(e.target.value)} />
+          </label>
+          <label className="studio-label">Respostas da Task (JSON)
+            <textarea aria-label="Respostas da Task MCP" value={mcpTaskInput} onChange={e => setMcpTaskInput(e.target.value)} rows={3} />
+          </label>
+          <div className="studio-actions">
+            {action('Consultar Task', () => integrate('mcp', 'taskGet', { id, taskId: mcpTaskId }))}
+            {action('Responder Task', () => integrate('mcp', 'taskUpdate', { id, taskId: mcpTaskId, inputResponses: JSON.parse(mcpTaskInput) }), true)}
+            {action('Cancelar Task', () => integrate('mcp', 'taskCancel', { id, taskId: mcpTaskId }), true)}
+          </div>
         </>
       )}
 

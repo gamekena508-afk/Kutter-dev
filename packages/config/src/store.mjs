@@ -24,7 +24,7 @@ export const KUTTER_V07_SCHEMA = {
         theme: { type: 'string', enum: ['dark', 'light', 'system'] },
         communicationStyle: { type: 'string', maxLength: 400 },
         personalInstructions: { type: 'string', maxLength: 4000 },
-        autonomyLevel: { type: 'string', enum: ['ask', 'edits', 'auto', 'readonly'] }
+        autonomyLevel: { type: 'string', enum: ['ask', 'edits', 'auto'] }
       }
     },
     projects: {
@@ -38,8 +38,8 @@ export const KUTTER_V07_SCHEMA = {
           path: { type: 'string', minLength: 1, maxLength: 1000 },
           description: { type: 'string', maxLength: 500 },
           preferredModel: { type: 'string', maxLength: 200 },
-          mode: { type: 'string', enum: ['orchestrate', 'execute', 'plan', 'review', 'research'] },
-          permission: { type: 'string', enum: ['ask', 'edits', 'auto', 'readonly'] },
+          mode: { type: 'string', enum: ['orchestrate', 'plan', 'execute'] },
+          permission: { type: 'string', enum: ['ask', 'edits', 'auto'] },
           instructions: { type: 'string', maxLength: 4000 },
           pinnedFiles: { type: 'array', items: { type: 'string' } },
           enabledSkills: { type: 'array', items: { type: 'string' } },
@@ -110,7 +110,7 @@ export const KUTTER_V07_SCHEMA = {
           instructions: { type: 'string', maxLength: 4000 },
           skills: { type: 'array', items: { type: 'string' } },
           tools: { type: 'array', items: { type: 'string' } },
-          permission: { type: 'string', enum: ['ask', 'edits', 'auto', 'readonly'] },
+          permission: { type: 'string', enum: ['ask', 'edits', 'auto'] },
           maxSteps: { type: 'integer', minimum: 1, maximum: 100 },
           maxBudgetUsd: { type: ['number', 'null'] },
           acceptanceCriteria: { type: 'string', maxLength: 2000 },
@@ -122,8 +122,8 @@ export const KUTTER_V07_SCHEMA = {
     permissions: {
       type: 'object',
       properties: {
-        defaultMode: { type: 'string', enum: ['orchestrate', 'execute', 'plan', 'review', 'research'] },
-        defaultPermission: { type: 'string', enum: ['ask', 'edits', 'auto', 'readonly'] },
+        defaultMode: { type: 'string', enum: ['orchestrate', 'plan', 'execute'] },
+        defaultPermission: { type: 'string', enum: ['ask', 'edits', 'auto'] },
         allowShell: { type: 'boolean' }
       }
     },
@@ -139,6 +139,12 @@ export const KUTTER_V07_SCHEMA = {
       properties: {
         compactComposer: { type: 'boolean' },
         showTokenEstimate: { type: 'boolean' }
+      }
+    },
+    skills: {
+      type: 'object',
+      properties: {
+        directories: { type: 'array', items: { type: 'string', maxLength: 1000 } }
       }
     }
   }
@@ -225,7 +231,7 @@ export function createDefaultV07Config() {
         instructions: 'Revise diffs, testes e evidências reais com postura crítica e independente.',
         skills: [],
         tools: ['read_file', 'search_text', 'git_diff'],
-        permission: 'readonly',
+        permission: 'ask',
         maxSteps: 15,
         maxBudgetUsd: null,
         acceptanceCriteria: 'Aprovação somente com evidências reais e sem regressões.',
@@ -248,8 +254,25 @@ export function createDefaultV07Config() {
   };
 }
 
-const VALID_MODES = new Set(['orchestrate', 'execute', 'plan', 'review', 'research']);
-const VALID_PERMS = new Set(['ask', 'edits', 'auto', 'readonly']);
+const VALID_MODES = new Set(['orchestrate', 'plan', 'execute']);
+const VALID_PERMS = new Set(['ask', 'edits', 'auto']);
+const READ_ONLY_SAFE_TOOLS = new Set([
+  'read_file', 'list_files', 'find_files', 'search_text',
+  'git_status', 'git_diff', 'read_logs', 'search_logs',
+  'compare_files', 'screenshot', 'analyze_image', 'web_search', 'web_fetch'
+]);
+const normalizeMode = value => {
+  if (value === 'review' || value === 'research') return 'plan';
+  return VALID_MODES.has(value) ? value : 'orchestrate';
+};
+const normalizePerm = value => {
+  if (value === 'readonly') return 'ask';
+  return VALID_PERMS.has(value) ? value : 'ask';
+};
+const migrateExecutionPair = (rawMode, rawPerm) => {
+  if (rawPerm === 'readonly') return { mode: 'plan', permission: 'ask' };
+  return { mode: normalizeMode(rawMode), permission: normalizePerm(rawPerm) };
+};
 const VALID_THEMES = new Set(['dark', 'light', 'system']);
 const VALID_PROVIDER_KINDS = new Set(['noni', 'openai-compatible', 'ollama', 'gemini', 'custom']);
 const SECRET_PATTERN = /(sk-[A-Za-z0-9]{16,}|AIza[A-Za-z0-9_-]{20,}|ghp_[A-Za-z0-9]{20,}|Bearer\s+[A-Za-z0-9._-]{16,})/i;
@@ -271,14 +294,14 @@ export function validateV07Config(candidate) {
     throw new Error('profile.assistantName inválido');
   }
   if (!VALID_THEMES.has(profile.theme)) throw new Error('profile.theme inválido');
+  if (profile.autonomyLevel === 'readonly') profile.autonomyLevel = 'ask';
   if (!VALID_PERMS.has(profile.autonomyLevel)) throw new Error('profile.autonomyLevel inválido');
 
   const projects = Array.isArray(candidate.projects) ? candidate.projects.map(p => {
     if (!p || typeof p.name !== 'string' || !p.name.trim() || typeof p.path !== 'string' || !p.path.trim()) {
       throw new Error('Projeto requer name e path válidos');
     }
-    const mode = VALID_MODES.has(p.mode) ? p.mode : 'orchestrate';
-    const permission = VALID_PERMS.has(p.permission) ? p.permission : 'ask';
+    const { mode, permission } = migrateExecutionPair(p.mode, p.permission);
     return {
       id: typeof p.id === 'string' && p.id.trim() ? p.id.trim() : createHash('sha256').update(resolve(p.path)).digest('hex').slice(0, 12),
       name: p.name.trim().slice(0, 120),
@@ -327,6 +350,11 @@ export function validateV07Config(candidate) {
     if (!a || typeof a.id !== 'string' || !a.id.trim() || typeof a.name !== 'string' || !a.name.trim()) {
       throw new Error('Agente requer id e name válidos');
     }
+    const legacyReadonlyAgent = a.permission === 'readonly';
+    const rawTools = Array.isArray(a.tools) ? a.tools.filter(x => typeof x === 'string').slice(0, 30) : [];
+    const safeTools = legacyReadonlyAgent
+      ? (rawTools.length ? rawTools.filter(t => READ_ONLY_SAFE_TOOLS.has(t)) : ['read_file', 'list_files', 'find_files', 'search_text', 'git_status', 'git_diff'])
+      : rawTools;
     return {
       id: a.id.trim().slice(0, 80),
       name: a.name.trim().slice(0, 120),
@@ -334,8 +362,8 @@ export function validateV07Config(candidate) {
       model: typeof a.model === 'string' ? a.model.slice(0, 200) : '',
       instructions: typeof a.instructions === 'string' ? a.instructions.slice(0, 4000) : '',
       skills: Array.isArray(a.skills) ? a.skills.filter(x => typeof x === 'string').slice(0, 50) : [],
-      tools: Array.isArray(a.tools) ? a.tools.filter(x => typeof x === 'string').slice(0, 30) : [],
-      permission: VALID_PERMS.has(a.permission) ? a.permission : 'ask',
+      tools: safeTools,
+      permission: normalizePerm(a.permission),
       maxSteps: Number.isInteger(a.maxSteps) && a.maxSteps >= 1 && a.maxSteps <= 100 ? a.maxSteps : 20,
       maxBudgetUsd: typeof a.maxBudgetUsd === 'number' && Number.isFinite(a.maxBudgetUsd) && a.maxBudgetUsd >= 0 ? a.maxBudgetUsd : null,
       acceptanceCriteria: typeof a.acceptanceCriteria === 'string' ? a.acceptanceCriteria.slice(0, 2000) : '',
@@ -344,9 +372,13 @@ export function validateV07Config(candidate) {
     };
   }) : base.agents;
 
+  const migratedDefault = migrateExecutionPair(
+    candidate.permissions?.defaultMode ?? (candidate.profile?.autonomyLevel === 'readonly' ? 'plan' : 'orchestrate'),
+    candidate.permissions?.defaultPermission ?? (candidate.profile?.autonomyLevel === 'readonly' ? 'readonly' : 'ask')
+  );
   const permissions = {
-    defaultMode: VALID_MODES.has(candidate.permissions?.defaultMode) ? candidate.permissions.defaultMode : 'orchestrate',
-    defaultPermission: VALID_PERMS.has(candidate.permissions?.defaultPermission) ? candidate.permissions.defaultPermission : 'ask',
+    defaultMode: migratedDefault.mode,
+    defaultPermission: migratedDefault.permission,
     allowShell: false
   };
 
@@ -360,6 +392,12 @@ export function validateV07Config(candidate) {
     showTokenEstimate: candidate.ui?.showTokenEstimate !== false
   };
 
+  const skills = {
+    directories: Array.isArray(candidate.skills?.directories)
+      ? [...new Set(candidate.skills.directories.filter(x => typeof x === 'string' && x.trim()).map(x => x.trim().slice(0, 1000)))].slice(0, 20)
+      : []
+  };
+
   return {
     schemaVersion: 2,
     onboardingCompleted: Boolean(candidate.onboardingCompleted),
@@ -371,7 +409,8 @@ export function validateV07Config(candidate) {
     agents,
     permissions,
     memory,
-    ui
+    ui,
+    skills
   };
 }
 
@@ -450,6 +489,7 @@ export class CentralConfigStore {
     return {
       ...cfg,
       projects: stripPrivatePaths ? [] : cfg.projects,
+      skills: stripPrivatePaths ? { directories: [] } : cfg.skills,
       providers: cfg.providers.map(p => ({ ...p, secretRef: p.secretRef ? 'configured-externally' : '' }))
     };
   }
@@ -566,10 +606,13 @@ export async function discoverLocalServices({ checkRouter = true, checkOllama = 
   }
   const clis = [];
   if (checkClis) {
+    const opencodeCmd = process.platform === 'win32'
+      ? join(process.env.APPDATA || '', 'npm', 'node_modules', '@opencode', 'cli', 'bin', 'opencode.exe')
+      : 'opencode';
     for (const [name, cmd, args] of [
       ['Node.js', process.execPath, ['-v']],
       ['Git', 'git', ['--version']],
-      ['OpenCode', process.platform === 'win32' ? 'opencode.cmd' : 'opencode', ['--version']]
+      ['OpenCode', opencodeCmd, ['--version']]
     ]) {
       const result = await probeCli(cmd, args);
       clis.push({ name, ...result });

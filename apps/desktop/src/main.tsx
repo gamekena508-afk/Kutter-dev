@@ -1,12 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { webRpc, legacyNative } from './transport-v06';
+import { webRpc, legacyNative, subscribeJobStream, fetchJobEventsPaginated } from './transport-v06';
 import { Icon, type IconName } from './icons';
 import { InspectorV04, eventLabel, type TraceEvent, type Tab as InspectorTab } from './inspector-v04';
 import { StudioV05 } from './studio-v05';
 import { IntegrationV05 } from './integrations-v05';
 import { loadUiState, saveUiState, draftKey, type InspectorFilterState } from './persistence-v07';
 import { OnboardingWizardV07, ProjectsHubV07, UniversalSearchModalV07, SettingsV07, type CentralConfig } from './v07-views';
+import {
+  applyLiveJobEvents,
+  createEmptySessionTimeline,
+  getRunFinalText,
+  needsCatchUp,
+  reconcileLiveJobSnapshot,
+  resolveLiveRunSortTimes,
+  setLiveTransportMode,
+  shouldRefreshInspectorForEvent,
+  RUNNING_JOB_STATES,
+  REATTACHABLE_JOB_STATES,
+  type JobStreamEvent,
+  type LiveRunProjection,
+  type LiveSessionTimelineState
+} from './live-agent-events';
+import { CopyActionButton, LiveAgentRunView, type LiveSessionPrefs } from './live-agent-v09';
 import './styles.css';
 import './redesign-v05.css';
 import './v07.css';
@@ -30,10 +46,38 @@ type Model = {
   maxOutput?: number | null;
   maxOutputSource?: 'verified' | 'advertised' | 'local-catalog' | 'unavailable';
 };
-type ToolReply = { status: string; id?: string; description?: string; output?: unknown };
+type ToolReply = { status: string; id?: string; description?: string; output?: unknown; job?: ChatJob };
 type Panel = 'conversation' | 'projects' | 'agents' | 'prompts' | 'skills' | 'memory' | 'learning' | 'mcp' | 'automations' | 'settings' | 'tools';
 type Execution = { mode: string; permission: string };
-type ChatJob = { id: string; sessionId: string; state: string; text: string; error: string | null; streamed: boolean | null };
+type ExecutionState = Execution & { revision?: number };
+type GoalRecord = {
+  id: string;
+  sessionId: string;
+  objective: string;
+  status: string;
+  attempts: number;
+  budgets?: { maxAttempts?: number };
+  acceptanceCriteria?: { id: string; kind: string; description: string; verified?: boolean }[];
+  blockers?: { code: string; message: string }[];
+};
+const SLASH_COMMAND_RE = /^\/(?:goal|plan|review|status|mcp|skills|compact)(?:\s|$)/i;
+function isSlashDraft(value: string): boolean {
+  return SLASH_COMMAND_RE.test(value.trim());
+}
+type PendingApproval = { approvalId: string; callId?: string; toolName?: string; description: string; reasonCode?: string; expiresAt?: number };
+type ChatJob = {
+  id: string;
+  runId?: string;
+  sessionId: string;
+  state: string;
+  text: string;
+  error: string | null;
+  streamed: boolean | null;
+  lastSeq?: number;
+  loopStatus?: string;
+  stopReason?: string | null;
+  pendingApprovals?: PendingApproval[];
+};
 type AttachedItem = {
   path: string;
   name: string;
@@ -46,17 +90,14 @@ type AttachedItem = {
 
 const defaultExecution: Execution = { mode: 'orchestrate', permission: 'ask' };
 const modes = [
-  ['orchestrate', 'Orquestrar', 'Coordena passos e ferramentas'],
-  ['execute', 'Executar', 'Execução direta de tarefas'],
-  ['plan', 'Planejar', 'Estrutura plano antes de agir'],
-  ['review', 'Revisar', 'Auditoria técnica e crítica'],
-  ['research', 'Pesquisar', 'Investigação e levantamento']
+  ['orchestrate', 'Orquestrador', 'Coordena passos, delega e verifica'],
+  ['plan', 'Planejador', 'Planeja e investiga sem editar nem executar'],
+  ['execute', 'Executador', 'Implementa, executa e verifica no projeto']
 ] as const;
 const permissions = [
-  ['ask', 'Pedir permissão', 'Pedir permissão', 'Confirma escrita e ações sensíveis'],
-  ['edits', 'Aceitar edições', 'Aceitar edições', 'Aplica edições automaticamente'],
-  ['auto', 'Modo automático', 'Automático', 'Executa ações sem pedir confirmação'],
-  ['readonly', 'Somente leitura', 'Somente leitura', 'Apenas leitura e inspeção']
+  ['ask', 'Pedir permissão', 'Pedir permissão', 'Somente leitura automática; edições e comandos pedem confirmação'],
+  ['edits', 'Aceitar edições', 'Aceitar edições', 'Edita arquivos automaticamente; comandos e testes pedem confirmação'],
+  ['auto', 'Full permissão', 'Full permissão', 'Edita e roda comandos/testes sozinho; destruir ou apagar é proibido']
 ] as const;
 const secondaryPanels: Panel[] = ['projects', 'agents', 'prompts', 'skills', 'memory', 'learning', 'mcp', 'automations', 'tools'];
 
@@ -65,7 +106,41 @@ function modeLabel(mode: string): string {
 }
 
 function shortPermLabel(perm: string): string {
+  if (perm === 'plan') return 'Somente leitura';
   return permissions.find(p => p[0] === perm)?.[2] || perm;
+}
+
+const matrixSummaryV081: Record<string, Record<string, string>> = {
+  orchestrate: {
+    ask: 'Delega/investiga; confirma escrita e comandos',
+    edits: 'Delega e edita automaticamente; confirma comandos e testes',
+    auto: 'Full permissão: delega, edita, roda comandos e testa no projeto; proibido destruir/apagar'
+  },
+  plan: {
+    ask: 'Planejamento somente leitura; sem edições nem comandos',
+    edits: 'Mesmo planejamento; edição suspensa pelo modo Planejador',
+    auto: 'Mesmo planejamento; Full permissão suspensa pelo modo Planejador'
+  },
+  execute: {
+    ask: 'Somente leitura automática; confirma escrita e comandos',
+    edits: 'Edita sem perguntar; confirma comandos e testes',
+    auto: 'Full permissão: edita, executa comandos e testa sozinho no projeto; proibido destruir/apagar'
+  }
+};
+
+function describeEffectivePolicy(exec: Execution) {
+  const modeReadOnly = exec.mode === 'plan';
+  const effectiveReadOnly = modeReadOnly;
+  const effectivePermission = effectiveReadOnly ? 'plan' : exec.permission;
+  const modeRestrictsAutonomy = modeReadOnly && exec.permission !== 'ask';
+  const summary = matrixSummaryV081[exec.mode]?.[exec.permission] || `${modeLabel(exec.mode)} · ${shortPermLabel(exec.permission)}`;
+  let notice: string | null = null;
+  if (modeRestrictsAutonomy) {
+    notice = `Modo "${modeLabel(exec.mode)}" suspende "${shortPermLabel(exec.permission)}": apenas leitura ativa (seleção preservada).`;
+  } else if (!effectiveReadOnly && exec.permission === 'auto') {
+    notice = 'Full permissão ativa no projeto: comandos e edições rodam sem confirmação; destruir ou apagar arquivos é proibido.';
+  }
+  return { modeReadOnly, effectiveReadOnly, effectivePermission, modeRestrictsAutonomy, summary, notice };
 }
 
 type NavEntry = { panel: Panel; sessionId: string | null; settingsSection: string };
@@ -89,7 +164,9 @@ async function rpc<T>(method: string, params: Record<string, unknown> = {}): Pro
 }
 
 function folderName(path: string) {
-  const parts = path.replace(/[\\/]+$/, '').split(/[\\/]/);
+  const trimmed = path.replace(/[\\/]+$/, '');
+  if (/^[A-Za-z]:$/.test(trimmed)) return trimmed.toUpperCase() + '\\';
+  const parts = trimmed.split(/[\\/]/);
   return parts.at(-1) || path || 'Sem projeto';
 }
 
@@ -171,9 +248,16 @@ function Kutter() {
       : 'conversation'
   );
   const [settingsSection, setSettingsSection] = useState(initialUi.settingsSection || 'Perfil');
-  const [folderPicker, setFolderPicker] = useState<{ path: string; directories: { name: string; path: string }[] } | null>(null);
+  const [folderPicker, setFolderPicker] = useState<{ path: string; parent?: string | null; directories: { name: string; path: string }[] } | null>(null);
   const [folderRoots, setFolderRoots] = useState<string[]>([]);
   const [folderInput, setFolderInput] = useState('');
+  const [projectModalOpen, setProjectModalOpen] = useState(false);
+  const [projectNameInput, setProjectNameInput] = useState('');
+  const [projectSourceMode, setProjectSourceMode] = useState<'computer' | 'authorized' | 'manual'>('computer');
+  const [projectSelectedFolders, setProjectSelectedFolders] = useState<string[]>([]);
+  const [projectMemoryScope, setProjectMemoryScope] = useState<'shared' | 'isolated'>('shared');
+  const [projectBusy, setProjectBusy] = useState(false);
+  const [projectModalError, setProjectModalError] = useState('');
 
   const [inspectorOpen, setInspectorOpen] = useState(initialUi.inspectorOpen);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>((initialUi.inspectorTab as InspectorTab) || 'execution');
@@ -216,9 +300,29 @@ function Kutter() {
     mode: initialUi.executionMode || defaultExecution.mode,
     permission: initialUi.executionPermission || defaultExecution.permission
   });
+  const executionRef = useRef<Execution>(execution);
+  executionRef.current = execution;
+  const executionQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const [executionRevision, setExecutionRevision] = useState<number | null>(null);
   const [executionSaving, setExecutionSaving] = useState(false);
   const [job, setJob] = useState<ChatJob | null>(null);
+  const [activeGoal, setActiveGoal] = useState<GoalRecord | null>(null);
   const [streamText, setStreamText] = useState('');
+  const [liveTimelines, setLiveTimelines] = useState<Record<string, LiveSessionTimelineState>>({});
+  const [livePrefsBySession, setLivePrefsBySession] = useState<Record<string, LiveSessionPrefs>>(() => {
+    try {
+      const raw = localStorage.getItem('kutter-v09-live-prefs');
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed;
+      }
+    } catch {}
+    return {};
+  });
+  const liveTimelinesRef = useRef<Record<string, LiveSessionTimelineState>>({});
+  const pendingLiveEventsRef = useRef<Record<string, JobStreamEvent[]>>({});
+  const liveFlushRafRef = useRef<number | null>(null);
+  const [scrolledUp, setScrolledUp] = useState(false);
   const [failedDraft, setFailedDraft] = useState('');
   const [attachments, setAttachments] = useState<AttachedItem[]>([]);
   const [attachOpen, setAttachOpen] = useState(false);
@@ -253,6 +357,8 @@ function Kutter() {
   const [toolText, setToolText] = useState('');
   const [toolOutput, setToolOutput] = useState('');
   const [approval, setApproval] = useState<{ id: string; description: string; sessionId?: string } | null>(null);
+  const [decidingApprovalId, setDecidingApprovalId] = useState<string | null>(null);
+  const decidingApprovalRef = useRef<string | null>(null);
 
   const draftRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -262,8 +368,25 @@ function Kutter() {
   const [unreadMessages, setUnreadMessages] = useState(0);
 
   const selected = models.find(x => x.id === model) || null;
+  useEffect(() => {
+    let cancelled = false;
+    if (!session?.id) {
+      setActiveGoal(null);
+      return;
+    }
+    void rpc<GoalRecord | null>('goals.get', { sessionId: session.id })
+      .then(g => {
+        if (!cancelled) setActiveGoal(g && g.status !== 'cleared' ? g : null);
+      })
+      .catch(() => {
+        if (!cancelled) setActiveGoal(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.id, inspectorRevision]);
   const liveCount = models.filter(x => x.online).length;
-  const availableModels = useMemo(() => models.filter(x => showExperimental || x.source === 'audit' || x.id === model || !models.some(m => m.online && m.source === 'audit')), [models, showExperimental, model]);
+  const availableModels = useMemo(() => models.filter(x => showExperimental || x.source === 'audit'), [models, showExperimental]);
   const providers = useMemo(() => {
     const map = new Map<string, string>();
     for (const item of availableModels) if (!map.has(item.providerId)) map.set(item.providerId, item.provider);
@@ -404,7 +527,6 @@ function Kutter() {
         if (target.panel !== panel || currentSessionId !== null || target.settingsSection !== settingsSection) {
           navTraversingRef.current = true;
         }
-        setExecution(defaultExecution);
         setAttachments([]);
         setFailedDraft('');
         setTraceImages({});
@@ -420,12 +542,15 @@ function Kutter() {
       }
       const found = sessions.find(s => s.id === target.sessionId);
       if (found) {
-        const [exec, msgs] = await Promise.all([
-          rpc<Execution>('sessions.execution', { sessionId: found.id }).catch(() => defaultExecution),
+        const [execState, msgs] = await Promise.all([
+          rpc<ExecutionState>('sessions.executionState', { sessionId: found.id }).catch(() =>
+            rpc<Execution>('sessions.execution', { sessionId: found.id }).catch(() => defaultExecution)
+          ),
           rpc<Message[]>('sessions.messages', { sessionId: found.id }).catch(() => [])
         ]);
         navTraversingRef.current = true;
-        setExecution(exec);
+        setExecution({ mode: execState.mode, permission: execState.permission });
+        setExecutionRevision(typeof (execState as ExecutionState).revision === 'number' ? (execState as ExecutionState).revision! : null);
         setAttachments([]);
         setFailedDraft('');
         setTraceImages({});
@@ -476,7 +601,7 @@ function Kutter() {
       return;
     }
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'ArrowLeft') {
-      if (!showWizard && !paletteOpen && !folderPicker && !approval) {
+      if (!showWizard && !paletteOpen && !projectModalOpen && !approval) {
         e.preventDefault();
         setModeMenuOpen(false);
         void goHistory(-1);
@@ -484,7 +609,7 @@ function Kutter() {
       return;
     }
     if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key === 'ArrowRight') {
-      if (!showWizard && !paletteOpen && !folderPicker && !approval) {
+      if (!showWizard && !paletteOpen && !projectModalOpen && !approval) {
         e.preventDefault();
         setModeMenuOpen(false);
         void goHistory(1);
@@ -502,7 +627,12 @@ function Kutter() {
         setAttachOpen(false);
         return;
       }
-      if (!paletteOpen && !showWizard && !folderPicker && !approval && panel !== 'conversation') {
+      if (projectModalOpen) {
+        e.preventDefault();
+        setProjectModalOpen(false);
+        return;
+      }
+      if (!paletteOpen && !showWizard && !projectModalOpen && !approval && panel !== 'conversation') {
         e.preventDefault();
         setPanel('conversation');
       }
@@ -516,15 +646,148 @@ function Kutter() {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  // Smart scroll on conversation (V07-01)
-  const conversationItems = useMemo(
-    () =>
-      [
-        ...messages.map(message => ({ kind: 'message' as const, time: message.createdAt, order: 0, message })),
-        ...traceEvents.filter(ev => ev.stage !== 'output').map(ev => ({ kind: 'trace' as const, time: ev.at, order: ev.seq, event: ev }))
-      ].sort((a, b) => a.time.localeCompare(b.time) || a.order - b.order),
-    [messages, traceEvents]
-  );
+  function updateSessionTimeline(
+    targetSessionId: string,
+    updater: (prev: LiveSessionTimelineState) => LiveSessionTimelineState
+  ): LiveSessionTimelineState {
+    const current = liveTimelinesRef.current[targetSessionId] || createEmptySessionTimeline(targetSessionId);
+    const next = updater(current);
+    if (next === current) return current;
+    liveTimelinesRef.current = { ...liveTimelinesRef.current, [targetSessionId]: next };
+    setLiveTimelines(prev => (prev[targetSessionId] === next ? prev : { ...prev, [targetSessionId]: next }));
+    return next;
+  }
+
+  function flushPendingLiveEvents() {
+    if (liveFlushRafRef.current !== null) {
+      cancelAnimationFrame(liveFlushRafRef.current);
+      liveFlushRafRef.current = null;
+    }
+    const pendingBySession = pendingLiveEventsRef.current;
+    const sessionIds = Object.keys(pendingBySession);
+    if (sessionIds.length === 0) return;
+    pendingLiveEventsRef.current = {};
+    for (const sid of sessionIds) {
+      const batch = pendingBySession[sid];
+      if (!batch || batch.length === 0) continue;
+      updateSessionTimeline(sid, prev => applyLiveJobEvents(prev, batch));
+    }
+  }
+
+  function enqueueLiveEvent(targetSessionId: string, ev: JobStreamEvent) {
+    if (!pendingLiveEventsRef.current[targetSessionId]) {
+      pendingLiveEventsRef.current[targetSessionId] = [];
+    }
+    pendingLiveEventsRef.current[targetSessionId].push(ev);
+    if (shouldRefreshInspectorForEvent(ev)) {
+      flushPendingLiveEvents();
+      setInspectorRevision(n => n + 1);
+      return;
+    }
+    if (liveFlushRafRef.current === null) {
+      liveFlushRafRef.current = requestAnimationFrame(() => {
+        liveFlushRafRef.current = null;
+        flushPendingLiveEvents();
+      });
+    }
+  }
+
+  useEffect(() => {
+    return () => {
+      if (liveFlushRafRef.current !== null) {
+        cancelAnimationFrame(liveFlushRafRef.current);
+        liveFlushRafRef.current = null;
+      }
+    };
+  }, []);
+
+  async function hydrateLiveTimeline(activeSessionId: string) {
+    try {
+      const [jobsList, pageRes] = await Promise.all([
+        rpc<ChatJob[]>('chat.list', { sessionId: activeSessionId, limit: 15 }).catch(() => []),
+        fetchJobEventsPaginated({
+          sessionId: activeSessionId,
+          afterSeq: liveTimelinesRef.current[activeSessionId]?.consumedSeq || 0,
+          pageSize: 200,
+          maxPages: 15,
+          rpc
+        }).catch(() => ({ events: [] as JobStreamEvent[], lastSeq: 0, hasMore: false }))
+      ]);
+      updateSessionTimeline(activeSessionId, prev => {
+        let next = applyLiveJobEvents(prev, pageRes.events);
+        const chronological = [...(Array.isArray(jobsList) ? jobsList : [])].reverse();
+        for (const item of chronological) {
+          next = reconcileLiveJobSnapshot(next, item);
+        }
+        return next;
+      });
+    } catch {}
+  }
+
+  const currentLiveTimeline = session?.id ? liveTimelines[session.id] ?? null : null;
+
+  // Smart scroll on conversation (V07-01 / V09-E01) — interleaved texto -> tool -> texto without duplication
+  const conversationItems = useMemo(() => {
+    const runs: LiveRunProjection[] = currentLiveTimeline
+      ? currentLiveTimeline.runOrder
+          .map(id => currentLiveTimeline.runs[id])
+          .filter((r): r is LiveRunProjection => Boolean(r && (r.blocks.length > 0 || RUNNING_JOB_STATES.has(r.state) || Boolean(r.error))))
+      : [];
+
+    const renderedRunIds = new Set(runs.map(r => r.runId));
+    const suppressedAssistantMessageIds = new Set<string>();
+
+    // Match each completed run with its persisted assistant message so text is rendered ONCE (zero duplication)
+    const assistantMessages = messages.filter(m => m.role === 'assistant');
+    for (const run of runs) {
+      if (RUNNING_JOB_STATES.has(run.state)) continue;
+      const runFinal = getRunFinalText(run);
+      if (!runFinal) continue;
+      const match = assistantMessages.find(
+        m => !suppressedAssistantMessageIds.has(m.id) && m.content.trim() === runFinal
+      );
+      if (match) suppressedAssistantMessageIds.add(match.id);
+    }
+
+    const msgEntries = messages
+      .filter(m => !suppressedAssistantMessageIds.has(m.id))
+      .map(message => ({ kind: 'message' as const, time: message.createdAt, order: 0, message }));
+
+    const runSortTimes = resolveLiveRunSortTimes(
+      runs,
+      messages.filter(m => m.role === 'user')
+    );
+
+    const runEntries = runs.map((run, idx) => ({
+      kind: 'live-run' as const,
+      time: runSortTimes[run.runId] ?? run.createdAt,
+      order: 100000 + idx,
+      run
+    }));
+
+    const traceEntries = traceEvents
+      .filter(ev => {
+        if (ev.stage === 'output') return false;
+        // Keep image artifact previews and standalone events not already represented inside a live run card
+        if (ev.stage === 'artifact') return true;
+        if (ev.runId && renderedRunIds.has(ev.runId)) return false;
+        return true;
+      })
+      .map(ev => ({ kind: 'trace' as const, time: ev.at, order: ev.seq, event: ev }));
+
+    return [...msgEntries, ...runEntries, ...traceEntries].sort(
+      (a, b) => a.time.localeCompare(b.time) || a.order - b.order
+    );
+  }, [messages, traceEvents, currentLiveTimeline]);
+
+  const activeLiveRun =
+    currentLiveTimeline && currentLiveTimeline.activeRunId
+      ? currentLiveTimeline.runs[currentLiveTimeline.activeRunId] ?? null
+      : null;
+
+  const liveContentFingerprint = currentLiveTimeline
+    ? `${currentLiveTimeline.consumedSeq}:${currentLiveTimeline.runOrder.length}:${activeLiveRun?.deltaCount ?? 0}:${activeLiveRun?.blocks.length ?? 0}:${activeLiveRun?.state ?? ''}`
+    : '';
 
   useEffect(() => {
     const delta = conversationItems.length - prevMsgCountRef.current;
@@ -534,16 +797,17 @@ function Kutter() {
     if (atBottomRef.current) {
       el.scrollTop = el.scrollHeight;
       setUnreadMessages(0);
-    } else if (delta > 0) {
-      setUnreadMessages(n => n + delta);
+    } else if (delta > 0 || (working && activeLiveRun && activeLiveRun.deltaCount > 0)) {
+      setUnreadMessages(n => n + Math.max(1, delta));
     }
-  }, [conversationItems.length, working, streamText, panel]);
+  }, [conversationItems.length, liveContentFingerprint, working, streamText, panel]);
 
   function onConversationScroll() {
     const el = conversationRef.current;
     if (!el) return;
     const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
     atBottomRef.current = nearBottom;
+    setScrolledUp(!nearBottom);
     if (nearBottom) setUnreadMessages(0);
   }
 
@@ -551,36 +815,171 @@ function Kutter() {
     const el = conversationRef.current;
     if (el) el.scrollTop = el.scrollHeight;
     atBottomRef.current = true;
+    setScrolledUp(false);
     setUnreadMessages(0);
   }
 
-  // Poll/attach to an already-running job without re-sending prompt (V07-01)
-  async function attachToActiveJob(activeSession: Session) {
+  const runningJobStates = RUNNING_JOB_STATES;
+  const reattachableJobStates = REATTACHABLE_JOB_STATES;
+
+  async function awaitJobWithStreamAndFallback(activeSessionId: string, initialJob: ChatJob) {
+    let latest = initialJob;
+    // Reconcile initial snapshot WITHOUT setting consumedSeq = initialJob.lastSeq (keeps cursors separate!)
+    updateSessionTimeline(activeSessionId, prev => reconcileLiveJobSnapshot(prev, initialJob));
+
+    const catchUpFromConsumed = async () => {
+      const currentConsumed = liveTimelinesRef.current[activeSessionId]?.consumedSeq || 0;
+      const res = await fetchJobEventsPaginated({
+        sessionId: activeSessionId,
+        runId: initialJob.id,
+        afterSeq: currentConsumed,
+        pageSize: 200,
+        maxPages: 25,
+        rpc
+      }).catch(() => ({ events: [] as JobStreamEvent[], lastSeq: currentConsumed, hasMore: false }));
+      if (res.events.length > 0) {
+        updateSessionTimeline(activeSessionId, prev => applyLiveJobEvents(prev, res.events));
+      }
+      return res.events.length;
+    };
+
+    if (!runningJobStates.has(latest.state)) {
+      await catchUpFromConsumed();
+      updateSessionTimeline(activeSessionId, prev => reconcileLiveJobSnapshot(prev, latest));
+      return latest;
+    }
+
+    const streamController = new AbortController();
+    let sseOpen = false;
+    let sseFailed = false;
+    let lastSseActivityAt = Date.now();
+    let previousState = latest.state;
+
+    const startAfterSeq = liveTimelinesRef.current[activeSessionId]?.consumedSeq || 0;
+
+    const streamPromise = !legacyNative()
+      ? subscribeJobStream({
+          sessionId: activeSessionId,
+          runId: initialJob.id,
+          afterSeq: startAfterSeq,
+          signal: streamController.signal,
+          onOpen: () => {
+            sseOpen = true;
+            sseFailed = false;
+            lastSseActivityAt = Date.now();
+            updateSessionTimeline(activeSessionId, prev => setLiveTransportMode(prev, 'sse'));
+          },
+          onEvent: ev => {
+            lastSseActivityAt = Date.now();
+            enqueueLiveEvent(activeSessionId, ev);
+          },
+          onError: () => {
+            sseOpen = false;
+            sseFailed = true;
+            updateSessionTimeline(activeSessionId, prev => setLiveTransportMode(prev, 'polling-fallback'));
+          }
+        }).then(result => {
+          if (!result.usedSse && !streamController.signal.aborted) {
+            sseOpen = false;
+            sseFailed = true;
+            updateSessionTimeline(activeSessionId, prev => setLiveTransportMode(prev, 'polling-fallback'));
+          }
+          return result;
+        })
+      : Promise.resolve({ lastSeq: startAfterSeq, usedSse: false });
+
     try {
-      const running = await rpc<ChatJob | null>('chat.active', { sessionId: activeSession.id });
-      if (!running || running.state !== 'running') return;
-      setWorking(true);
-      jobRef.current = running;
-      setJob(running);
-      setStreamText(running.text || '');
-      let latest = running;
-      while (latest.state === 'running') {
-        await new Promise(r => setTimeout(r, 350));
-        latest = await rpc<ChatJob>('chat.poll', { sessionId: activeSession.id, id: running.id });
+      while (runningJobStates.has(latest.state)) {
+        await new Promise(r => setTimeout(r, 250));
+        latest = await rpc<ChatJob>('chat.poll', { sessionId: activeSessionId, id: initialJob.id });
         jobRef.current = latest;
         setJob(latest);
-        setStreamText(latest.text || '');
-        setInspectorRevision(n => n + 1);
+
+        const updatedState = updateSessionTimeline(activeSessionId, prev => reconcileLiveJobSnapshot(prev, latest));
+        const sseStalled = !sseOpen || sseFailed || Date.now() - lastSseActivityAt > 600;
+        if (needsCatchUp(updatedState) && sseStalled) {
+          if (!sseOpen) {
+            updateSessionTimeline(activeSessionId, prev => setLiveTransportMode(prev, 'polling-fallback'));
+          }
+          await catchUpFromConsumed();
+        }
+        if (latest.state !== previousState) {
+          previousState = latest.state;
+          if (!runningJobStates.has(latest.state)) {
+            setInspectorRevision(n => n + 1);
+          }
+        }
       }
-      setMessages(await rpc<Message[]>('sessions.messages', { sessionId: activeSession.id }).catch(() => []));
-      setInspectorRevision(n => n + 1);
-    } catch {
     } finally {
+      streamController.abort();
+      await streamPromise.catch(() => {});
+      flushPendingLiveEvents();
+      await catchUpFromConsumed();
+      updateSessionTimeline(activeSessionId, prev => setLiveTransportMode(reconcileLiveJobSnapshot(prev, latest), 'idle'));
+    }
+    return latest;
+  }
+
+  function presentPendingApproval(activeSessionId: string, latest: ChatJob) {
+    if (latest.state === 'waiting_approval' && Array.isArray(latest.pendingApprovals) && latest.pendingApprovals.length > 0) {
+      const first = latest.pendingApprovals[0];
+      if (first?.approvalId) {
+        setApproval({
+          id: first.approvalId,
+          description: first.description || first.toolName || 'Ação pendente de aprovação',
+          sessionId: activeSessionId
+        });
+        return true;
+      }
+    }
+    return false;
+  }
+
+  async function followJobToSettlement(activeSessionId: string, initialJob: ChatJob) {
+    setWorking(runningJobStates.has(initialJob.state));
+    jobRef.current = initialJob;
+    setJob(initialJob);
+    setStreamText(initialJob.text || '');
+    try {
+      const latest = await awaitJobWithStreamAndFallback(activeSessionId, initialJob);
+      setInspectorRevision(n => n + 1);
+      if (presentPendingApproval(activeSessionId, latest)) {
+        jobRef.current = latest;
+        setJob(latest);
+        setWorking(false);
+        return latest;
+      }
+      setMessages(await rpc<Message[]>('sessions.messages', { sessionId: activeSessionId }).catch(() => []));
+      const updated = await rpc<Session[]>('sessions.list').catch(() => null);
+      if (updated) {
+        setSessions(updated);
+        const found = updated.find(x => x.id === activeSessionId);
+        if (found) setSession(found);
+      }
+      if (latest.state === 'failed') {
+        setError('Execução falhou: ' + String(latest.error || latest.state));
+      }
       setWorking(false);
       setJob(null);
       jobRef.current = null;
       setStreamText('');
+      return latest;
+    } catch (e) {
+      setWorking(false);
+      setJob(null);
+      jobRef.current = null;
+      setStreamText('');
+      throw e;
     }
+  }
+
+  // Poll/attach to an already-running/pending job by cursor without re-sending prompt (V07-01 / P05)
+  async function attachToActiveJob(activeSession: Session) {
+    try {
+      const currentJob = await rpc<ChatJob | null>('chat.active', { sessionId: activeSession.id });
+      if (!currentJob || !reattachableJobStates.has(currentJob.state)) return;
+      await followJobToSettlement(activeSession.id, currentJob);
+    } catch {}
   }
 
   // Initial bootstrap: status, central config, sessions (with persisted restore!), models
@@ -618,13 +1017,16 @@ function Kutter() {
         if (restored) {
           setSession(restored);
           setWorkspace(restored.workspace);
-          const [exec, msgs] = await Promise.all([
-            rpc<Execution>('sessions.execution', { sessionId: restored.id }).catch(() => defaultExecution),
+          const [execState, msgs] = await Promise.all([
+            rpc<ExecutionState>('sessions.executionState', { sessionId: restored.id }).catch(() =>
+              rpc<Execution>('sessions.execution', { sessionId: restored.id }).catch(() => defaultExecution)
+            ),
             rpc<Message[]>('sessions.messages', { sessionId: restored.id }).catch(() => [])
           ]);
-          setExecution(exec);
+          setExecution({ mode: execState.mode, permission: execState.permission });
+          setExecutionRevision(typeof (execState as ExecutionState).revision === 'number' ? (execState as ExecutionState).revision! : null);
           setMessages(msgs);
-          void attachToActiveJob(restored);
+          void hydrateLiveTimeline(restored.id).then(() => attachToActiveJob(restored));
         } else {
           setWorkspace(initialUi.selectedWorkspace || fallbackWs);
         }
@@ -690,18 +1092,29 @@ function Kutter() {
     }
   }, [provider, model, effort, showExperimental, loadingModels]);
 
-  async function changeExecution(next: Execution) {
-    if (executionSaving) return;
-    setExecutionSaving(true);
-    try {
-      if (session) await rpc('sessions.setExecution', { sessionId: session.id, ...next });
-      setExecution(next);
-      setInspectorRevision(n => n + 1);
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setExecutionSaving(false);
-    }
+  function changeExecution(patch: Partial<Execution>) {
+    const next: Execution = {
+      mode: patch.mode ?? executionRef.current.mode,
+      permission: patch.permission ?? executionRef.current.permission
+    };
+    executionRef.current = next;
+    setExecution(next);
+    const activeSessionId = session?.id ?? null;
+    if (!activeSessionId) return Promise.resolve();
+    const task = executionQueueRef.current.then(async () => {
+      setExecutionSaving(true);
+      try {
+        const res = await rpc<ExecutionState>('sessions.setExecution', { sessionId: activeSessionId, ...next });
+        if (typeof res?.revision === 'number') setExecutionRevision(res.revision);
+        setInspectorRevision(n => n + 1);
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setExecutionSaving(false);
+      }
+    });
+    executionQueueRef.current = task.catch(() => {});
+    return task;
   }
 
   useEffect(() => {
@@ -763,8 +1176,8 @@ function Kutter() {
       const preferred =
         online.find(x => x.id === model) ||
         (configDefaultModel ? online.find(x => x.id === configDefaultModel) : undefined) ||
-
-
+        online.find(x => /luna/i.test(x.id) && !/review/i.test(x.id) && x.thinkingSupported) ||
+        online.find(x => /luna/i.test(x.id)) ||
         online.find(x => x.thinkingSupported) ||
         online[0] ||
         entries.find(x => x.online);
@@ -792,7 +1205,6 @@ function Kutter() {
       setError('Cancele ou aguarde a execução atual antes de trocar de sessão.');
       return;
     }
-    setExecution(defaultExecution);
     setAttachments([]);
     setFailedDraft('');
     setTraceImages({});
@@ -811,7 +1223,11 @@ function Kutter() {
       setError('Cancele ou aguarde a execução atual antes de trocar de sessão.');
       return;
     }
-    setExecution(await rpc<Execution>('sessions.execution', { sessionId: item.id }));
+    const execState = await rpc<ExecutionState>('sessions.executionState', { sessionId: item.id }).catch(() =>
+      rpc<Execution>('sessions.execution', { sessionId: item.id })
+    );
+    setExecution({ mode: execState.mode, permission: execState.permission });
+    setExecutionRevision(typeof (execState as ExecutionState).revision === 'number' ? (execState as ExecutionState).revision! : null);
     setAttachments([]);
     setFailedDraft('');
     setTraceImages({});
@@ -823,52 +1239,163 @@ function Kutter() {
     setInspectedAsset(null);
     setMessages(await rpc<Message[]>('sessions.messages', { sessionId: item.id }).catch(() => []));
     setError('');
-    void attachToActiveJob(item);
+    setScrolledUp(false);
+    atBottomRef.current = true;
+    void hydrateLiveTimeline(item.id).then(() => attachToActiveJob(item));
   }
 
   async function chooseFolder() {
-    try {
-      if (!legacyNative()) {
+    setProjectModalError('');
+    setProjectNameInput('');
+    setProjectSelectedFolders([]);
+    setProjectSourceMode('computer');
+    setProjectMemoryScope(config?.memory?.shareGlobalWithProjects === false ? 'isolated' : 'shared');
+    setProjectModalOpen(true);
+    if (!legacyNative()) {
+      try {
         const roots = await rpc<string[]>('workspace.roots');
         setFolderRoots(roots);
-        const path = workspace || roots[0];
-        const dirs = await rpc<{ path: string; directories: { name: string; path: string }[] }>('workspace.folders', { path });
-        setFolderPicker(dirs);
-        setFolderInput(dirs.path);
+        const startPath = workspace || roots[0];
+        if (startPath) {
+          const dirs = await rpc<{ path: string; parent?: string | null; directories: { name: string; path: string }[] }>('workspace.folders', { path: startPath });
+          setFolderPicker(dirs);
+          setFolderInput(dirs.path);
+        }
+      } catch {}
+    }
+  }
+
+  function addSelectedProjectFolder(path: string) {
+    const clean = path.trim();
+    if (!clean) return;
+    setProjectSelectedFolders(prev => {
+      const norm = clean.replace(/[\\/]+$/, '').toLowerCase();
+      if (prev.some(p => p.replace(/[\\/]+$/, '').toLowerCase() === norm)) return prev;
+      return [...prev, clean];
+    });
+    setProjectNameInput(prev => (prev.trim() ? prev : folderName(clean)));
+    setProjectModalError('');
+  }
+
+  async function pickFolderFromComputer() {
+    setProjectBusy(true);
+    setProjectModalError('');
+    try {
+      if (legacyNative()) {
+        const { open } = await import('@tauri-apps/plugin-dialog');
+        const chosen = await open({ directory: true, multiple: false, title: 'Selecionar pasta do projeto — Kutter' });
+        if (typeof chosen === 'string' && chosen) {
+          addSelectedProjectFolder(chosen);
+        }
         return;
       }
-      const { open } = await import('@tauri-apps/plugin-dialog');
-      const chosen = await open({ directory: true, multiple: false, title: 'Pasta do projeto do Kutter' });
-      if (typeof chosen === 'string' && chosen) {
-        if (session && chosen !== session.workspace) {
-          setError('Abra uma nova sessão para mudar a pasta autorizada.');
-          return;
-        }
-        setWorkspace(chosen);
+      const res = await rpc<{ cancelled: boolean; unsupported?: boolean; path: string | null; roots?: string[] }>('workspace.pickNative', {
+        initialPath: projectSelectedFolders.at(-1) || workspace
+      });
+      if (Array.isArray(res?.roots)) setFolderRoots(res.roots);
+      if (res?.unsupported) {
+        setProjectSourceMode('manual');
+        setProjectModalError('Seletor nativo indisponível neste ambiente; informe o caminho completo da pasta abaixo.');
+        return;
+      }
+      if (!res?.cancelled && res?.path) {
+        addSelectedProjectFolder(res.path);
       }
     } catch (e) {
-      setError('Seleção de pasta: ' + String(e));
+      setProjectModalError(String(e));
+    } finally {
+      setProjectBusy(false);
     }
   }
 
   async function browseFolder(path: string) {
+    setProjectModalError('');
     try {
-      const dirs = await rpc<{ path: string; directories: { name: string; path: string }[] }>('workspace.folders', { path });
+      const dirs = await rpc<{ path: string; parent?: string | null; directories: { name: string; path: string }[] }>('workspace.folders', { path });
       setFolderPicker(dirs);
       setFolderInput(dirs.path);
     } catch (e) {
-      setError(String(e));
+      setProjectModalError(String(e));
     }
   }
 
-  async function acceptFolder() {
+  async function authorizeAndAddFolder(rawPath: string) {
+    const trimmed = rawPath.trim();
+    if (!trimmed) {
+      setProjectModalError('Informe o caminho absoluto da pasta.');
+      return;
+    }
+    setProjectBusy(true);
+    setProjectModalError('');
     try {
-      const path = await rpc<string>('workspace.validate', { path: folderInput });
-      if (session && path !== session.workspace) throw Error('Abra uma nova sessão para mudar a pasta autorizada.');
-      setWorkspace(path);
-      setFolderPicker(null);
+      if (legacyNative()) {
+        addSelectedProjectFolder(trimmed);
+      } else {
+        const res = await rpc<{ path: string; roots: string[] }>('workspace.authorizeRoot', { path: trimmed });
+        if (Array.isArray(res?.roots)) setFolderRoots(res.roots);
+        addSelectedProjectFolder(res.path);
+        setFolderInput(res.path);
+      }
     } catch (e) {
-      setError(String(e));
+      setProjectModalError(String(e));
+    } finally {
+      setProjectBusy(false);
+    }
+  }
+
+  async function confirmCreateProject() {
+    setProjectBusy(true);
+    setProjectModalError('');
+    try {
+      let primaryPath = projectSelectedFolders[0] || '';
+      if (!primaryPath && projectSourceMode === 'manual' && folderInput.trim()) {
+        if (legacyNative()) {
+          primaryPath = folderInput.trim();
+        } else {
+          const auth = await rpc<{ path: string; roots: string[] }>('workspace.authorizeRoot', { path: folderInput.trim() });
+          if (Array.isArray(auth?.roots)) setFolderRoots(auth.roots);
+          primaryPath = auth.path;
+        }
+      }
+      if (!primaryPath) {
+        setProjectModalError('Adicione ao menos uma pasta de origem para criar o projeto.');
+        return;
+      }
+      if (!legacyNative()) {
+        const auth = await rpc<{ path: string; roots: string[] }>('workspace.authorizeRoot', { path: primaryPath });
+        if (Array.isArray(auth?.roots)) setFolderRoots(auth.roots);
+        primaryPath = auth.path;
+      }
+      const finalName = projectNameInput.trim() || folderName(primaryPath);
+      const saved = await rpc<{ project: any; config: CentralConfig }>('projects.upsert', {
+        project: {
+          name: finalName,
+          path: primaryPath,
+          description: '',
+          preferredModel: '',
+          mode: executionRef.current.mode,
+          permission: executionRef.current.permission,
+          instructions: '',
+          pinnedFiles: [],
+          memoryScope: projectMemoryScope
+        }
+      });
+      if (saved?.config) setConfig(saved.config);
+      if (session && session.workspace !== primaryPath) {
+        setSession(null);
+        setMessages([]);
+        setTraceEvents([]);
+        setTraceImages({});
+        setSelectedEventId(null);
+        setActiveGoal(null);
+      }
+      setWorkspace(primaryPath);
+      setProjectModalOpen(false);
+      setError('');
+    } catch (e) {
+      setProjectModalError(String(e));
+    } finally {
+      setProjectBusy(false);
     }
   }
 
@@ -904,7 +1431,8 @@ function Kutter() {
     if (session) return session;
     if (!workspace) throw Error('Selecione primeiro uma pasta de projeto');
     const created = await rpc<Session>('sessions.create', { workspace });
-    await rpc('sessions.setExecution', { sessionId: created.id, ...execution });
+    const res = await rpc<ExecutionState>('sessions.setExecution', { sessionId: created.id, ...executionRef.current });
+    if (typeof res?.revision === 'number') setExecutionRevision(res.revision);
     setSession(created);
     setSessions(await rpc<Session[]>('sessions.list'));
     return created;
@@ -922,15 +1450,16 @@ function Kutter() {
   async function send() {
     const text = draft.trim();
     if (working || !text) return;
-    if (!selected?.online) {
+    const slashCommand = isSlashDraft(text);
+    if (!slashCommand && !selected?.online) {
       setError('Selecione um provedor e um modelo online antes de enviar.');
       return;
     }
-    if (effort && !selected.effortLevels.includes(effort)) {
+    if (!slashCommand && effort && !selected?.effortLevels.includes(effort)) {
       setError('Esse nível de thinking não é anunciado para a rota.');
       return;
     }
-    if (attachments.some(a => a.kind === 'image') && !selected.vision) {
+    if (!slashCommand && attachments.some(a => a.kind === 'image') && !selected?.vision) {
       setError('O modelo selecionado não anuncia suporte a visão para os anexos de imagem.');
       return;
     }
@@ -940,12 +1469,48 @@ function Kutter() {
     setStreamText('');
     let current: Session | null = null;
     try {
+      await executionQueueRef.current;
       const active = await ensureSession();
       current = active;
       setDraft('');
+      if (slashCommand) {
+        const res = await rpc<any>('commands.execute', {
+          sessionId: active.id,
+          text,
+          model: selected?.online ? selected.id : null,
+          effort: effort || undefined,
+          attachments: attachments.map(a => a.path),
+          run: true
+        });
+        setAttachments([]);
+        if (res?.executionState) {
+          const nextExec = { mode: res.executionState.mode, permission: res.executionState.permission };
+          executionRef.current = nextExec;
+          setExecution(nextExec);
+          if (typeof res.executionState.revision === 'number') setExecutionRevision(res.executionState.revision);
+        }
+        if (res?.goal !== undefined) {
+          setActiveGoal(res.goal && res.goal.status !== 'cleared' ? res.goal : null);
+        }
+        const pendingApprovals = res?.cycle?.lastAttemptOutcome?.pendingApprovals;
+        if (Array.isArray(pendingApprovals) && pendingApprovals.length > 0 && pendingApprovals[0]?.approvalId) {
+          setApproval({
+            id: pendingApprovals[0].approvalId,
+            description: pendingApprovals[0].description || pendingApprovals[0].toolName || 'Ação pendente de aprovação',
+            sessionId: active.id
+          });
+        }
+        setMessages(await rpc<Message[]>('sessions.messages', { sessionId: active.id }));
+        const updated = await rpc<Session[]>('sessions.list');
+        setSessions(updated);
+        setSession(updated.find(x => x.id === active.id) || active);
+        setInspectorRevision(n => n + 1);
+        setWorking(false);
+        return;
+      }
       const started = await rpc<ChatJob>('chat.start', {
         sessionId: active.id,
-        model: selected.id,
+        model: selected!.id,
         text,
         attachments: attachments.map(a => a.path),
         ...(effort ? { effort } : {})
@@ -954,24 +1519,11 @@ function Kutter() {
       jobRef.current = started;
       setJob(started);
       setMessages(await rpc<Message[]>('sessions.messages', { sessionId: active.id }));
-      let latest = started;
-      while (latest.state === 'running') {
-        await new Promise(r => setTimeout(r, 300));
-        latest = await rpc<ChatJob>('chat.poll', { sessionId: active.id, id: started.id });
-        jobRef.current = latest;
-        setJob(latest);
-        setStreamText(latest.text);
-        setInspectorRevision(n => n + 1);
-      }
-      if (latest.state !== 'completed') {
+      const latest = await followJobToSettlement(active.id, started);
+      if (latest.state !== 'completed' && latest.state !== 'waiting_approval' && latest.state !== 'paused') {
         setFailedDraft(text);
         throw Error(latest.error || latest.state);
       }
-      setMessages(await rpc<Message[]>('sessions.messages', { sessionId: active.id }));
-      const updated = await rpc<Session[]>('sessions.list');
-      setSessions(updated);
-      setSession(updated.find(x => x.id === active.id) || active);
-      setInspectorRevision(n => n + 1);
     } catch (e) {
       setError('Não foi possível concluir o envio: ' + String(e));
       if (current) {
@@ -980,7 +1532,6 @@ function Kutter() {
         if (!result.some(m => m.role === 'user' && m.content === text)) setDraft(text);
         await refreshSessions();
       } else setDraft(text);
-    } finally {
       setWorking(false);
       setJob(null);
       jobRef.current = null;
@@ -1021,16 +1572,117 @@ function Kutter() {
     }
   }
 
-  async function decideTool(approved: boolean) {
-    if (!approval) return;
+  async function decideApprovalById(targetSessionId: string | undefined, approvalId: string, approved: boolean) {
+    if (!approvalId || decidingApprovalRef.current === approvalId) return;
+    decidingApprovalRef.current = approvalId;
+    setDecidingApprovalId(approvalId);
+    setApproval(prev => (prev && prev.id === approvalId ? null : prev));
     try {
-      const result = await rpc<ToolReply>('tools.confirm', { id: approval.id, approved, sessionId: approval.sessionId });
+      const result = await rpc<ToolReply>('tools.confirm', {
+        id: approvalId,
+        approved,
+        sessionId: targetSessionId
+      });
       setToolOutput(JSON.stringify(result, null, 2));
+      setInspectorRevision(n => n + 1);
+      if (targetSessionId) {
+        await hydrateLiveTimeline(targetSessionId);
+      }
+      if (result?.job && targetSessionId) {
+        await followJobToSettlement(targetSessionId, result.job);
+      }
     } catch (e) {
       setError(String(e));
-    } finally {
-      setApproval(null);
+      setWorking(false);
       setInspectorRevision(n => n + 1);
+      if (targetSessionId) {
+        await hydrateLiveTimeline(targetSessionId);
+      }
+    } finally {
+      if (decidingApprovalRef.current === approvalId) {
+        decidingApprovalRef.current = null;
+        setDecidingApprovalId(null);
+      }
+    }
+  }
+
+  async function decideTool(approved: boolean) {
+    if (!approval) return;
+    await decideApprovalById(approval.sessionId, approval.id, approved);
+  }
+
+  async function pauseRunById(runId: string) {
+    if (!session?.id) return;
+    try {
+      await rpc('chat.pause', { sessionId: session.id, id: runId });
+      await hydrateLiveTimeline(session.id);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  async function guideRunById(runId: string, text: string) {
+    if (!session?.id) return;
+    try {
+      const res = await rpc<{ ok?: boolean; resumed?: boolean; job?: ChatJob }>('chat.guide', {
+        sessionId: session.id,
+        id: runId,
+        text
+      });
+      await hydrateLiveTimeline(session.id);
+      if (res?.resumed && res.job) {
+        await followJobToSettlement(session.id, res.job);
+      }
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  function updateLiveSessionPrefs(targetSessionId: string, patch: Partial<LiveSessionPrefs>) {
+    setLivePrefsBySession(prev => {
+      const current = prev[targetSessionId] || { groupReads: true, expandAll: false, showThinking: true };
+      const next = { ...prev, [targetSessionId]: { ...current, ...patch } };
+      try {
+        localStorage.setItem('kutter-v09-live-prefs', JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  }
+
+  async function cancelRunById(runId: string) {
+    if (!session?.id) return;
+    try {
+      await rpc('chat.cancel', { sessionId: session.id, id: runId });
+      setApproval(prev => (prev && prev.sessionId === session.id ? null : prev));
+      await hydrateLiveTimeline(session.id);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  function openWorkspaceFileInInspector(relativePath: string) {
+    const clean = relativePath.trim();
+    if (!clean) return;
+    setOpenFilePaths(prev => (prev.includes(clean) ? prev : [...prev.slice(-7), clean]));
+    setActiveFilePath(clean);
+    setInspectorTab('files');
+    setInspectorOpen(true);
+  }
+
+  async function cancelPendingApproval() {
+    const current = jobRef.current;
+    if (!current || !approval || current.sessionId !== approval.sessionId) return;
+    try {
+      await rpc('chat.cancel', { sessionId: current.sessionId, id: current.id });
+      setApproval(null);
+      setJob(null);
+      jobRef.current = null;
+      setWorking(false);
+      setStreamText('');
+      setMessages(await rpc<Message[]>('sessions.messages', { sessionId: current.sessionId }));
+      setInspectorRevision(n => n + 1);
+    } catch (e) {
+      setError(String(e));
     }
   }
 
@@ -1117,6 +1769,7 @@ function Kutter() {
   const userName = config?.profile?.userName || 'Usuário';
   const assistantName = config?.profile?.assistantName || 'Kutter';
   const effectiveTheme = resolveEffectiveTheme(theme);
+  const effectivePolicy = useMemo(() => describeEffectivePolicy(execution), [execution.mode, execution.permission]);
   const canGoBack = navHistory.index > 0;
   const canGoForward = navHistory.index < navHistory.stack.length - 1;
   const isMoreActive = secondaryPanels.includes(panel);
@@ -1220,20 +1873,37 @@ function Kutter() {
           <div className="v07-exec-wrap" ref={modeMenuRef}>
             <button
               type="button"
-              className={'v07-header-btn v07-exec-trigger perm-' + execution.permission + (modeMenuOpen ? ' active' : '')}
+              className={'v07-header-btn v07-exec-trigger perm-' + effectivePolicy.effectivePermission + (modeMenuOpen ? ' active' : '')}
               aria-label="Modo e permissões de execução"
               aria-expanded={modeMenuOpen}
+              data-effective-permission={effectivePolicy.effectivePermission}
+              data-mode-restricts={effectivePolicy.modeRestrictsAutonomy ? '1' : '0'}
+              title={effectivePolicy.notice || effectivePolicy.summary}
               onClick={() => setModeMenuOpen(v => !v)}
             >
-              <span className={'v07-perm-dot perm-' + execution.permission} aria-hidden="true" />
+              <span className={'v07-perm-dot perm-' + effectivePolicy.effectivePermission} aria-hidden="true" />
               <span>
                 {shortPermLabel(execution.permission)} · {modeLabel(execution.mode)}
               </span>
+              {effectivePolicy.modeRestrictsAutonomy && (
+                <span className="v07-exec-restrict-tag" title={effectivePolicy.notice || undefined}>
+                  Leitura efetiva
+                </span>
+              )}
               <Icon name="chevron-down" size={12} />
             </button>
 
             {modeMenuOpen && (
               <div className="v07-exec-popover" role="dialog" aria-label="Selecionar modo e permissões">
+                <div className={'v07-exec-effective' + (effectivePolicy.modeRestrictsAutonomy ? ' is-restricted' : '')} role="status">
+                  <div className="v07-exec-effective-head">
+                    <strong>Política efetiva: {shortPermLabel(effectivePolicy.effectivePermission)}</strong>
+                    {executionRevision != null && <small>rev {executionRevision}</small>}
+                  </div>
+                  <div className="v07-exec-effective-summary">{effectivePolicy.summary}</div>
+                  {effectivePolicy.notice && <div className="v07-exec-effective-notice">{effectivePolicy.notice}</div>}
+                </div>
+                <div className="v07-exec-divider" />
                 <div className="v07-exec-section">
                   <div className="v07-exec-heading">Permissão de edição</div>
                   {permissions.map(([id, full, , desc]) => {
@@ -1243,8 +1913,8 @@ function Kutter() {
                         key={id}
                         type="button"
                         className={'v07-exec-option' + (active ? ' selected' : '')}
-                        disabled={working || executionSaving}
-                        onClick={() => void changeExecution({ ...execution, permission: id })}
+                        disabled={working}
+                        onClick={() => void changeExecution({ permission: id })}
                       >
                         <span className={'v07-perm-dot perm-' + id} aria-hidden="true" />
                         <span className="v07-exec-copy">
@@ -1267,8 +1937,8 @@ function Kutter() {
                           key={id}
                           type="button"
                           className={'v07-exec-option compact' + (active ? ' selected' : '')}
-                          disabled={working || executionSaving}
-                          onClick={() => void changeExecution({ ...execution, mode: id })}
+                          disabled={working}
+                          onClick={() => void changeExecution({ mode: id })}
                         >
                           <span className="v07-exec-copy">
                             <strong>{label}</strong>
@@ -1516,6 +2186,36 @@ function Kutter() {
                 )}
 
                 {conversationItems.map(entry => {
+                  if (entry.kind === 'live-run') {
+                    const sid = session?.id ?? entry.run.sessionId;
+                    const prefs = livePrefsBySession[sid] || { groupReads: true, expandAll: false, showThinking: true };
+                    return (
+                      <LiveAgentRunView
+                        key={'live-' + entry.run.runId}
+                        run={entry.run}
+                        assistantName={assistantName}
+                        sessionId={session?.id ?? null}
+                        rpc={rpc}
+                        transportMode={currentLiveTimeline?.transportMode || 'idle'}
+                        compactCompleted={!RUNNING_JOB_STATES.has(entry.run.state)}
+                        decidingApprovalId={decidingApprovalId}
+                        livePrefs={prefs}
+                        onChangeLivePrefs={patch => updateLiveSessionPrefs(sid, patch)}
+                        onDecideApproval={(approvalId, approved) =>
+                          void decideApprovalById(sid, approvalId, approved)
+                        }
+                        onGuideRun={(runId, text) => guideRunById(runId, text)}
+                        onPauseRun={runId => void pauseRunById(runId)}
+                        onCancelRun={runId => void cancelRunById(runId)}
+                        onOpenFile={openWorkspaceFileInInspector}
+                        onInspect={() => {
+                          setSelectedEventId(null);
+                          setInspectorTab('execution');
+                          setInspectorOpen(true);
+                        }}
+                      />
+                    );
+                  }
                   if (entry.kind === 'trace') {
                     const ev = entry.event;
                     const image = traceImages[ev.id];
@@ -1555,19 +2255,28 @@ function Kutter() {
                       <div className="message-body">
                         <strong>{item.role === 'user' ? userName : assistantName}</strong>
                         <p>{item.content}</p>
-                        {item.role === 'assistant' && (
-                          <button
-                            className="inspector-quiet-btn"
-                            title="Inspecionar contexto e execução"
-                            onClick={() => {
-                              setSelectedEventId(null);
-                              setInspectorTab('execution');
-                              setInspectorOpen(true);
-                            }}
-                          >
-                            Inspecionar execução
-                          </button>
-                        )}
+                        <div className="v09-msg-actions">
+                          <CopyActionButton
+                            text={item.content}
+                            label={item.role === 'user' ? 'Copiar input' : 'Copiar output'}
+                            copiedLabel={item.role === 'user' ? 'Input copiado' : 'Output copiado'}
+                            title={item.role === 'user' ? 'Copiar mensagem enviada' : 'Copiar resposta'}
+                            dataAttr={{ 'data-copy-message-role': item.role }}
+                          />
+                          {item.role === 'assistant' && (
+                            <button
+                              className="inspector-quiet-btn"
+                              title="Inspecionar contexto e execução"
+                              onClick={() => {
+                                setSelectedEventId(null);
+                                setInspectorTab('execution');
+                                setInspectorOpen(true);
+                              }}
+                            >
+                              Inspecionar execução
+                            </button>
+                          )}
+                        </div>
                       </div>
                     </article>
                   );
@@ -1586,7 +2295,7 @@ function Kutter() {
                   </article>
                 )}
 
-                {working && (
+                {working && !activeLiveRun && (
                   <div className="message assistant">
                     <span className="message-avatar">K</span>
                     <div className="message-body">
@@ -1596,16 +2305,93 @@ function Kutter() {
                   </div>
                 )}
 
-                {unreadMessages > 0 && (
+                {(unreadMessages > 0 || (scrolledUp && working)) && (
                   <div className="v07-scroll-banner" role="status">
-                    <span>Você está lendo mensagens anteriores · {unreadMessages} nova(s) atualização(ões)</span>
-                    <button onClick={jumpConversationToBottom}>↓ Ir para o final</button>
+                    <span>
+                      {working
+                        ? 'Acompanhamento automático pausado enquanto você lê acima'
+                        : `Você está lendo mensagens anteriores · ${unreadMessages} nova(s) atualização(ões)`}
+                    </span>
+                    <button onClick={jumpConversationToBottom}>{working ? '↓ Voltar ao vivo' : '↓ Ir para o final'}</button>
                   </div>
                 )}
               </section>
 
               <div className="bottom-area">
                 {error && <ErrorBanner message={error} dismiss={() => setError('')} />}
+                {activeGoal && activeGoal.status !== 'cleared' && (
+                  <div className={'v07-goal-bar status-' + activeGoal.status} role="status" aria-label="Objetivo persistente">
+                    <span className="v07-goal-badge">/goal · {activeGoal.status}</span>
+                    <span className="v07-goal-text" title={activeGoal.objective}>
+                      {activeGoal.objective}
+                    </span>
+                    <small className="v07-goal-meta">
+                      {activeGoal.attempts}/{activeGoal.budgets?.maxAttempts ?? 3}
+                    </small>
+                    <div className="v07-goal-actions">
+                      {activeGoal.status === 'paused' || activeGoal.status === 'interrupted' ? (
+                        <button
+                          type="button"
+                          className="v07-goal-btn"
+                          disabled={working || !session}
+                          onClick={() => {
+                            if (!session) return;
+                            const cmd = activeGoal.status === 'interrupted' ? '/goal resume --verified' : '/goal resume';
+                            void rpc<any>('commands.execute', {
+                              sessionId: session.id,
+                              text: cmd,
+                              model: selected?.online ? selected.id : null,
+                              run: Boolean(selected?.online)
+                            })
+                              .then(async res => {
+                                setActiveGoal(res?.goal && res.goal.status !== 'cleared' ? res.goal : null);
+                                setMessages(await rpc<Message[]>('sessions.messages', { sessionId: session.id }));
+                                setInspectorRevision(n => n + 1);
+                              })
+                              .catch(e => setError(String(e)));
+                          }}
+                        >
+                          Retomar
+                        </button>
+                      ) : activeGoal.status !== 'completed' ? (
+                        <button
+                          type="button"
+                          className="v07-goal-btn"
+                          disabled={!session}
+                          onClick={() => {
+                            if (!session) return;
+                            void rpc<any>('commands.execute', { sessionId: session.id, text: '/goal pause', run: false })
+                              .then(async res => {
+                                setActiveGoal(res?.goal ?? null);
+                                setMessages(await rpc<Message[]>('sessions.messages', { sessionId: session.id }));
+                                setInspectorRevision(n => n + 1);
+                              })
+                              .catch(e => setError(String(e)));
+                          }}
+                        >
+                          Pausar
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="v07-goal-btn"
+                        disabled={!session}
+                        onClick={() => {
+                          if (!session) return;
+                          void rpc<any>('commands.execute', { sessionId: session.id, text: '/goal clear', run: false })
+                            .then(async () => {
+                              setActiveGoal(null);
+                              setMessages(await rpc<Message[]>('sessions.messages', { sessionId: session.id }));
+                              setInspectorRevision(n => n + 1);
+                            })
+                            .catch(e => setError(String(e)));
+                        }}
+                      >
+                        Limpar
+                      </button>
+                    </div>
+                  </div>
+                )}
                 {failedDraft && !working && (
                   <button
                     className="quiet-link"
@@ -1917,7 +2703,7 @@ function Kutter() {
                           className="send-btn"
                           title="Enviar mensagem"
                           aria-label="Enviar mensagem"
-                          disabled={!draft.trim() || !selected?.online || !workspace}
+                          disabled={!draft.trim() || (!selected?.online && !isSlashDraft(draft)) || !workspace}
                           onClick={() => void send()}
                         >
                           <Icon name="arrow-up" size={16} />
@@ -2207,29 +2993,224 @@ function Kutter() {
         />
       )}
 
-      {folderPicker && (
-        <div className="modal-layer">
-          <div className="approval-modal" role="dialog" aria-label="Selecionar pasta autorizada">
-            <h2>Pasta do projeto</h2>
-            <p>Raízes locais autorizadas na inicialização.</p>
-            {folderRoots.map(r => (
-              <button key={r} className="studio-history" onClick={() => void browseFolder(r)}>
-                {r}
+      {projectModalOpen && (
+        <div
+          className="modal-layer"
+          onClick={e => {
+            if (e.target === e.currentTarget && !projectBusy) setProjectModalOpen(false);
+          }}
+        >
+          <div className="v07-project-modal" role="dialog" aria-modal="true" aria-label="Criar projeto">
+            <div className="v07-pm-head">
+              <h2>Criar projeto</h2>
+              <button
+                type="button"
+                className="icon-btn v07-pm-close"
+                aria-label="Fechar"
+                disabled={projectBusy}
+                onClick={() => setProjectModalOpen(false)}
+              >
+                <Icon name="close" size={18} />
               </button>
-            ))}
-            <input aria-label="Caminho da pasta" value={folderInput} onChange={e => setFolderInput(e.target.value)} />
-            <button onClick={() => void browseFolder(folderInput)}>Navegar</button>
-            <div style={{ maxHeight: 240, overflow: 'auto' }}>
-              {folderPicker.directories.map(d => (
-                <button key={d.path} className="studio-history" onClick={() => void browseFolder(d.path)}>
-                  {d.name}
-                </button>
-              ))}
             </div>
-            <div className="modal-actions">
-              <button onClick={() => setFolderPicker(null)}>Cancelar</button>
-              <button className="action-btn" onClick={() => void acceptFolder()}>
-                Usar pasta
+
+            <div className="v07-pm-field">
+              <label htmlFor="v07-pm-name-input">Nome do projeto</label>
+              <div className="v07-pm-name-box">
+                <span className="v07-pm-name-icon" aria-hidden="true">
+                  <Icon name="folder" size={17} />
+                </span>
+                <input
+                  id="v07-pm-name-input"
+                  value={projectNameInput}
+                  onChange={e => setProjectNameInput(e.target.value)}
+                  placeholder="Ex.: Projeto Demo"
+                  autoFocus
+                />
+              </div>
+            </div>
+
+            <div className="v07-pm-field">
+              <label>Pastas de origem</label>
+              <div className="v07-pm-source-card">
+                <div className="v07-pm-source-row">
+                  <span>Adicionar uma pasta</span>
+                  <select
+                    aria-label="Origem da pasta"
+                    className="v07-pm-source-select"
+                    value={projectSourceMode}
+                    onChange={e => {
+                      setProjectSourceMode(e.target.value as 'computer' | 'authorized' | 'manual');
+                      setProjectModalError('');
+                    }}
+                  >
+                    <option value="computer">neste computador</option>
+                    {!legacyNative() && <option value="authorized">em pastas autorizadas</option>}
+                    <option value="manual">por caminho manual</option>
+                  </select>
+                </div>
+
+                {projectSourceMode === 'computer' && (
+                  <button
+                    type="button"
+                    className="v07-pm-add-btn"
+                    disabled={projectBusy}
+                    onClick={() => void pickFolderFromComputer()}
+                  >
+                    <Icon name="folder-plus" size={16} />
+                    <span>{projectBusy ? 'Abrindo seletor…' : 'Adicionar'}</span>
+                  </button>
+                )}
+
+                {projectSourceMode === 'authorized' && !legacyNative() && (
+                  <div className="v07-pm-browser">
+                    <div className="v07-pm-roots">
+                      {folderRoots.map(r => (
+                        <button
+                          key={r}
+                          type="button"
+                          className={'v07-pm-root-chip' + (folderPicker?.path === r ? ' active' : '')}
+                          title={r}
+                          onClick={() => void browseFolder(r)}
+                        >
+                          <Icon name="folder" size={13} />
+                          <span>{folderName(r)}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {folderPicker && (
+                      <>
+                        <div className="v07-pm-pathbar">
+                          <span className="v07-pm-current-path" title={folderPicker.path}>
+                            {folderPicker.path}
+                          </span>
+                          {folderPicker.parent && (
+                            <button
+                              type="button"
+                              className="v07-pm-small-btn"
+                              onClick={() => void browseFolder(folderPicker.parent!)}
+                            >
+                              ↑ Acima
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="v07-pm-small-btn primary"
+                            onClick={() => addSelectedProjectFolder(folderPicker.path)}
+                          >
+                            + Usar esta
+                          </button>
+                        </div>
+                        <div className="v07-pm-dir-list">
+                          {folderPicker.directories.length === 0 ? (
+                            <span className="v07-pm-empty-dirs">Nenhuma subpasta visível neste diretório.</span>
+                          ) : (
+                            folderPicker.directories.map(d => (
+                              <div key={d.path} className="v07-pm-dir-row">
+                                <button
+                                  type="button"
+                                  className="v07-pm-dir-nav"
+                                  onClick={() => void browseFolder(d.path)}
+                                >
+                                  <Icon name="folder" size={14} />
+                                  <span>{d.name}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="v07-pm-small-btn"
+                                  onClick={() => addSelectedProjectFolder(d.path)}
+                                >
+                                  Adicionar
+                                </button>
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {projectSourceMode === 'manual' && (
+                  <div className="v07-pm-manual-row">
+                    <input
+                      aria-label="Caminho absoluto da pasta"
+                      value={folderInput}
+                      onChange={e => setFolderInput(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          void authorizeAndAddFolder(folderInput);
+                        }
+                      }}
+                      placeholder="C:\caminho\do\projeto"
+                    />
+                    <button
+                      type="button"
+                      className="v07-pm-add-btn"
+                      disabled={projectBusy || !folderInput.trim()}
+                      onClick={() => void authorizeAndAddFolder(folderInput)}
+                    >
+                      <Icon name="folder-plus" size={15} />
+                      <span>Adicionar</span>
+                    </button>
+                  </div>
+                )}
+
+                {projectSelectedFolders.length > 0 && (
+                  <div className="v07-pm-selected-list">
+                    {projectSelectedFolders.map(p => (
+                      <div key={p} className="v07-pm-selected-item">
+                        <Icon name="folder" size={15} />
+                        <div className="v07-pm-selected-meta">
+                          <strong>{folderName(p)}</strong>
+                          <small title={p}>{p}</small>
+                        </div>
+                        <button
+                          type="button"
+                          className="icon-btn v07-pm-remove"
+                          aria-label={'Remover pasta ' + folderName(p)}
+                          onClick={() => setProjectSelectedFolders(prev => prev.filter(item => item !== p))}
+                        >
+                          <Icon name="close" size={14} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {projectModalError && (
+              <p role="alert" className="v07-pm-error">
+                {projectModalError}
+              </p>
+            )}
+
+            <div className="v07-pm-info-box">
+              <Icon name="lightbulb" size={18} className="v07-pm-info-icon" />
+              <p>
+                Os Projetos reúnem chats, arquivos e instruções personalizadas em um só lugar. Use-os para trabalhos em andamento ou só para manter tudo organizado.
+              </p>
+            </div>
+
+            <div className="v07-pm-footer">
+              <select
+                aria-label="Escopo de memória do projeto"
+                className="v07-pm-memory-select"
+                value={projectMemoryScope}
+                onChange={e => setProjectMemoryScope(e.target.value as 'shared' | 'isolated')}
+              >
+                <option value="shared">Memória padrão</option>
+                <option value="isolated">Memória isolada no projeto</option>
+              </select>
+              <button
+                type="button"
+                className="v07-pm-submit"
+                disabled={projectBusy || (projectSelectedFolders.length === 0 && !(projectSourceMode === 'manual' && folderInput.trim()))}
+                onClick={() => void confirmCreateProject()}
+              >
+                {projectBusy ? 'Criando…' : 'Criar projeto'}
               </button>
             </div>
           </div>
@@ -2242,6 +3223,9 @@ function Kutter() {
             <h2>Autorizar ação</h2>
             <p>{approval.description}</p>
             <div className="modal-actions">
+              {job?.state === 'waiting_approval' && job.sessionId === approval.sessionId && (
+                <button onClick={() => void cancelPendingApproval()}>Cancelar execução</button>
+              )}
               <button onClick={() => void decideTool(false)}>Negar</button>
               <button className="action-btn" onClick={() => void decideTool(true)}>
                 Aprovar

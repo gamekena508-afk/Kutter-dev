@@ -1,5 +1,5 @@
 export interface InspectorFilterState {
-  category: 'all' | 'tool' | 'agent' | 'context' | 'skill' | 'error' | 'test';
+  category: 'all' | 'tool' | 'agent' | 'context' | 'skill' | 'permission' | 'goal' | 'mcp' | 'error' | 'test';
   query: string;
   groupBy: 'none' | 'stage' | 'origin';
   autoScroll: boolean;
@@ -120,12 +120,16 @@ export function loadUiState(): PersistedUiState {
       activeFilePath: typeof parsed.activeFilePath === 'string' ? parsed.activeFilePath : null,
       search: typeof parsed.search === 'string' ? parsed.search.slice(0, 200) : '',
       searchOpen: typeof parsed.searchOpen === 'boolean' ? parsed.searchOpen : false,
-      executionMode: ['orchestrate', 'execute', 'plan', 'review', 'research'].includes(parsed.executionMode as any)
-        ? parsed.executionMode!
-        : 'orchestrate',
-      executionPermission: ['ask', 'edits', 'auto', 'readonly'].includes(parsed.executionPermission as any)
-        ? parsed.executionPermission!
-        : 'ask',
+      executionMode:
+        parsed.executionPermission === 'readonly' || parsed.executionMode === 'review' || parsed.executionMode === 'research'
+          ? 'plan'
+          : ['orchestrate', 'plan', 'execute'].includes(parsed.executionMode as any)
+          ? parsed.executionMode! : 'orchestrate',
+      executionPermission:
+        parsed.executionPermission === 'readonly'
+          ? 'ask'
+          : ['ask', 'edits', 'auto'].includes(parsed.executionPermission as any)
+          ? parsed.executionPermission! : 'ask',
       inspectorFilters: filters
     };
   } catch {

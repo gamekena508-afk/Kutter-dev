@@ -5,7 +5,7 @@ import { KUTTER_CONFIG_SCHEMA } from "@kutter/config";
 const file = resolve(import.meta.dirname,"../config/kutter.schema.v1.json");
 const schema = JSON.stringify(KUTTER_CONFIG_SCHEMA, null, 2) + "\n";
 if (process.argv.includes("--check")) {
-  if (readFileSync(file,"utf8") !== schema) {
+  if (readFileSync(file,"utf8").replace(/\r\n/g, "\n") !== schema) {
     console.error("Config JSON Schema differs from versioned TypeScript schema.");
     process.exit(1);
   }

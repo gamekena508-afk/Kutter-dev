@@ -110,7 +110,7 @@ test('credential-shaped input, oversized text, permission fields and raw operato
   for (const name of ['text','source','key','projectId','sessionId']) {
     assert.throws(() => store.write(fact({ [name]: 'api_key=fixture-value' })), /secret|credential/i);
   }
-  for (const value of ['Authorization: Basic Zml4dHVyZQ==', '-----BEGIN ' + 'PRIVATE KEY-----', '--access-token fixture']) {
+  for (const value of ['Authorization: Basic Zml4dHVyZQ==', '-----BEGIN PRIVATE KEY-----', '--access-token fixture']) {
     assert.throws(() => store.write(fact({ text: value })), /credential/i);
   }
   assert.throws(() => store.write(fact({ permissions: 'allow' })), /fields/i);

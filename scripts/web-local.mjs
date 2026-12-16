@@ -4,7 +4,8 @@ import {createInterface} from 'node:readline';
 import {randomBytes,timingSafeEqual} from 'node:crypto';
 import {realpath,stat,readdir,readFile} from 'node:fs/promises';
 import {existsSync} from 'node:fs';
-import {resolve,relative,isAbsolute,sep,join,extname} from 'node:path';
+import {homedir} from 'node:os';
+import {resolve,relative,isAbsolute,sep,join,extname,dirname,parse} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createServer as viteServer} from 'vite';
 
@@ -19,6 +20,97 @@ const workspace=await realpath(resolve(opt('--workspace')??process.env.KUTTER_WO
 const extra=options.flatMap((x,i)=>x==='--allow-root'?[options[i+1]]:[]);
 const roots=await Promise.all([workspace,...extra].map(p=>realpath(resolve(p))));
 const inside=(r,p)=>{const rel=relative(r,p);return rel===''||(!isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+sep))};
+
+const BLOCKED_ROOT_PATTERNS=/(^|[\\/])(?:\.git|\.ssh|\.aws|\.gnupg|\.env(?:\.[^\\/]*)?|secrets?|credentials?|passwords?)([\\/]|$)/i;
+const WINDOWS_SYSTEM_ROOTS=['c:\\windows'];
+function blockedRootReason(actualPath){
+  if(BLOCKED_ROOT_PATTERNS.test(actualPath)){
+    return `Pasta sensível ou de credenciais (${actualPath}) não pode ser autorizada como projeto`;
+  }
+  const lower=actualPath.toLowerCase();
+  if(process.platform==='win32'){
+    if(WINDOWS_SYSTEM_ROOTS.some(sys=>lower===sys||lower.startsWith(sys+'\\'))){
+      return `Pasta crítica do sistema operacional (${actualPath}) não pode ser autorizada como projeto`;
+    }
+  }else if(['/etc','/usr','/bin','/sbin','/system','/proc','/sys'].some(sys=>lower===sys||lower.startsWith(sys+'/'))){
+    return `Pasta crítica do sistema operacional (${actualPath}) não pode ser autorizada como projeto`;
+  }
+  return null;
+}
+
+async function authorizeRoot(p){
+  if(typeof p!=='string')throw Error('Informe um caminho absoluto de pasta válido');
+  let trimmed=p.trim();
+  if(process.platform==='win32'&&/^[A-Za-z]:$/.test(trimmed))trimmed+='\\';
+  if(!isAbsolute(trimmed)||trimmed.length>1000)throw Error('Informe um caminho absoluto de pasta válido');
+  const actual=await realpath(trimmed);
+  if(!(await stat(actual)).isDirectory())throw Error(`O caminho selecionado não é uma pasta: ${actual}`);
+  const reason=blockedRootReason(actual);
+  if(reason)throw Error(reason);
+  if(!roots.some(r=>inside(r,actual)))roots.push(actual);
+  return actual;
+}
+
+// Hydrate previously saved project folders from central config so reopened projects work seamlessly
+try{
+  const dataRoot=process.env.KUTTER_DATA_DIR||(process.platform==='win32'
+    ?join(process.env.LOCALAPPDATA||join(homedir(),'AppData','Local'),'KutterDev')
+    :join(homedir(),'.local','share','KutterDev'));
+  const cfgPath=join(dataRoot,'config.json');
+  if(existsSync(cfgPath)){
+    const savedCfg=JSON.parse(await readFile(cfgPath,'utf8'));
+    for(const proj of Array.isArray(savedCfg?.projects)?savedCfg.projects:[]){
+      if(!proj?.archived&&typeof proj?.path==='string'&&isAbsolute(proj.path)){
+        try{await authorizeRoot(proj.path);}catch{}
+      }
+    }
+  }
+}catch{}
+
+async function pickNativeFolder(initialPath=''){
+  if(process.platform!=='win32'){
+    return {cancelled:true,unsupported:true,path:null,roots};
+  }
+  const safeInit=typeof initialPath==='string'&&isAbsolute(initialPath)&&existsSync(initialPath)?initialPath:workspace;
+  const psScript=[
+    '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+    'Add-Type -AssemblyName System.Windows.Forms',
+    '[System.Windows.Forms.Application]::EnableVisualStyles()',
+    '$owner = New-Object System.Windows.Forms.Form',
+    '$owner.TopMost = $true',
+    '$owner.ShowInTaskbar = $false',
+    '$owner.WindowState = [System.Windows.Forms.FormWindowState]::Minimized',
+    '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog',
+    '$dialog.Description = "Selecionar pasta do projeto — Kutter"',
+    '$dialog.UseDescriptionForTitle = $true',
+    '$dialog.ShowNewFolderButton = $true',
+    '$dialog.AutoUpgradeEnabled = $true',
+    'if ($env:KUTTER_PICK_INIT -and (Test-Path -LiteralPath $env:KUTTER_PICK_INIT)) { $dialog.SelectedPath = $env:KUTTER_PICK_INIT }',
+    '$res = $dialog.ShowDialog($owner)',
+    '$owner.Dispose()',
+    'if ($res -eq [System.Windows.Forms.DialogResult]::OK -and $dialog.SelectedPath) { [Console]::Out.Write($dialog.SelectedPath) }'
+  ].join('; ');
+  const selected=await new Promise((resolvePick,rejectPick)=>{
+    const child=spawn('powershell.exe',['-NoProfile','-NonInteractive','-STA','-Command',psScript],{
+      windowsHide:true,
+      env:{...process.env,KUTTER_PICK_INIT:safeInit},
+      stdio:['ignore','pipe','pipe']
+    });
+    let out='',err='';
+    const timer=setTimeout(()=>{try{child.kill();}catch{}rejectPick(Error('Tempo limite ao aguardar seleção de pasta'));},180000);
+    child.stdout.on('data',d=>{out+=d.toString('utf8');});
+    child.stderr.on('data',d=>{err+=d.toString('utf8');});
+    child.on('error',e=>{clearTimeout(timer);rejectPick(Error('Não foi possível abrir o seletor de pastas do sistema: '+e.message));});
+    child.on('exit',code=>{
+      clearTimeout(timer);
+      if(code&&code!==0&&!out.trim())return rejectPick(Error((err||'Falha ao abrir seletor de pastas').trim().slice(0,240)));
+      resolvePick(out.trim());
+    });
+  });
+  if(!selected)return {cancelled:true,path:null,roots};
+  const actual=await authorizeRoot(selected);
+  return {cancelled:false,path:actual,roots};
+}
 
 function openBrowser(url){
   const launch=process.platform==='win32'
@@ -105,7 +197,7 @@ function issueSession(res){
   return {session,proof};
 }
 
-const methods=new Set('status sessions.list sessions.create sessions.messages sessions.favorite sessions.execution sessions.setExecution models.list chat.start chat.poll chat.active chat.cancel chat.send tools.prepare tools.confirm telemetry.summary memory.list memory.search memory.write memory.history memory.revise memory.archive skills.search skills.studioList skills.studioSave skills.studioActivate skills.studioRevision inspector.events inspector.context inspector.diff prompts.list prompts.history prompts.save prompts.activate prompts.compare artifacts.files artifacts.preview artifacts.observed artifacts.rollbackPreview artifacts.rollbackConfirm agents.list agents.create agents.start agents.cancel agents.retry agents.profiles.list agents.profiles.upsert agents.profiles.archive learning.list learning.propose learning.verify learning.approve learning.rollback integrations.mcp integrations.browser integrations.schedule integrations.plugin mcp.list config.get config.update config.history config.restore config.export config.listSecrets config.setSecret config.discover providers.test projects.upsert projects.archive attachments.upload editor.read editor.save search.universal context.analyze'.split(' '));
+const methods=new Set('status sessions.list sessions.create sessions.messages sessions.favorite sessions.execution sessions.executionState sessions.setExecution sessions.compact models.list chat.start chat.poll chat.active chat.cancel chat.pause chat.resume chat.guide chat.planUpdate chat.reconcile chat.events chat.list chat.send commands.execute goals.get goals.list goals.create goals.edit goals.pause goals.resume goals.clear goals.reconcile goals.run tools.prepare tools.confirm telemetry.summary memory.list memory.search memory.write memory.history memory.revise memory.archive skills.search skills.discover skills.load skills.studioList skills.studioSave skills.studioActivate skills.studioRevision inspector.events inspector.eventsPage inspector.logs inspector.export inspector.context inspector.diff prompts.list prompts.history prompts.save prompts.activate prompts.compare artifacts.files artifacts.preview artifacts.observed artifacts.toolImage artifacts.rollbackPreview artifacts.rollbackConfirm agents.list agents.create agents.start agents.cancel agents.retry agents.profiles.list agents.profiles.upsert agents.profiles.archive learning.list learning.propose learning.verify learning.approve learning.rollback integrations.mcp integrations.browser integrations.schedule integrations.plugin mcp.list config.get config.update config.history config.restore config.export config.listSecrets config.setSecret config.discover providers.test projects.upsert projects.archive attachments.upload editor.read editor.save search.universal context.analyze'.split(' '));
 
 let lastGatewayError=null;
 const host=spawn(process.execPath,[join(root,'packages/gateway/src/server.mjs')],{cwd:root,windowsHide:true,env:{...process.env,KUTTER_WORKSPACE:workspace},stdio:['pipe','pipe','pipe']});
@@ -139,8 +231,25 @@ function gateway(method,params={},timeoutMs=240000){
 
 async function rpc(method,p){
   if(method==='workspace.roots')return roots;
-  if(method==='workspace.folders'){const dir=await folder(p.path);const entries=await readdir(dir,{withFileTypes:true});const directories=[];for(const item of entries.filter(x=>x.isDirectory()&&!x.isSymbolicLink()&&!x.name.startsWith('.')).slice(0,250)){try{directories.push({name:item.name,path:await folder(join(dir,item.name))})}catch{}}return {path:dir,directories};}
+  if(method==='workspace.folders'){
+    const dir=await folder(p.path);
+    const entries=await readdir(dir,{withFileTypes:true});
+    const directories=[];
+    for(const item of entries.filter(x=>x.isDirectory()&&!x.isSymbolicLink()&&!x.name.startsWith('.')).slice(0,250)){
+      try{directories.push({name:item.name,path:await folder(join(dir,item.name))})}catch{}
+    }
+    const parentCandidate=dirname(dir);
+    const parent=parentCandidate&&parentCandidate!==dir&&roots.some(r=>inside(r,parentCandidate))?parentCandidate:null;
+    return {path:dir,parent,directories};
+  }
   if(method==='workspace.validate')return folder(p.path);
+  if(method==='workspace.authorizeRoot'){
+    const actual=await authorizeRoot(p?.path);
+    return {path:actual,roots};
+  }
+  if(method==='workspace.pickNative'){
+    return await pickNativeFolder(p?.initialPath||workspace);
+  }
   if(!methods.has(method))throw Error('Unknown or unavailable RPC method');
   if(method==='sessions.create')p={...p,workspace:await folder(p.workspace||workspace)};
   if(method==='sessions.list'){const all=await gateway(method,p);const allowed=[];for(const s of all){try{await folder(s.workspace);allowed.push(s)}catch{}}return allowed;}
@@ -194,6 +303,77 @@ const server=createServer(async(req,res)=>{
     };
     res.writeHead(gatewayReady?200:503,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});
     return res.end(req.method==='HEAD'?undefined:JSON.stringify(payload));
+  }
+
+  if(pathname==='/api/events'&&['GET','HEAD'].includes(req.method)){
+    if(req.headers.origin&&req.headers.origin!==origin)return json(res,403,{error:'Origin denied'});
+    if(req.headers['sec-fetch-site']==='cross-site')return json(res,403,{error:'Cross-site SSE denied'});
+    const parsedUrl=new URL(req.url,origin);
+    const proofParam=parsedUrl.searchParams.get('proof')||'';
+    const sessionProof=sessionKey(req);
+    const presentedProof=String(req.headers['x-kutter-session']||proofParam);
+    if(!sessionProof||!eq(presentedProof,sessionProof))return json(res,401,{error:'Sessão técnica local ausente ou expirada'});
+    if(req.method==='HEAD'){res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8'});return res.end();}
+
+    const sessionId=parsedUrl.searchParams.get('sessionId')||'';
+    const runId=parsedUrl.searchParams.get('runId')||'';
+    const afterSeq=Math.max(0,Number(parsedUrl.searchParams.get('afterSeq')||req.headers['last-event-id']||0)||0);
+
+    res.writeHead(200,{
+      'Content-Type':'text/event-stream; charset=utf-8',
+      'Cache-Control':'no-store',
+      'Connection':'keep-alive',
+      'X-Accel-Buffering':'no'
+    });
+
+    let cursor=afterSeq;
+    let closed=false;
+    let draining=false;
+    const sendFrame=(ev)=>{
+      if(closed||res.writableEnded||res.destroyed)return;
+      if(typeof ev.seq==='number'&&ev.seq<=cursor)return;
+      if(typeof ev.seq==='number')cursor=ev.seq;
+      res.write(`id: ${ev.seq ?? cursor}\nevent: ${ev.type || 'job'}\ndata: ${JSON.stringify(ev)}\n\n`);
+    };
+
+    const drainPages=async(maxPages=25)=>{
+      if(closed||draining)return;
+      draining=true;
+      try{
+        for(let page=0;page<maxPages&&!closed;page++){
+          const batch=await rpc('chat.events',{sessionId,runId:runId||null,afterSeq:cursor,limit:200});
+          if(!Array.isArray(batch)||batch.length===0)break;
+          const before=cursor;
+          for(const item of batch)sendFrame(item);
+          if(batch.length<200||cursor===before)break;
+        }
+      }catch{}
+      finally{draining=false;}
+    };
+
+    await drainPages(50);
+
+    const pollTimer=setInterval(()=>{
+      void drainPages(10);
+    },120);
+    pollTimer.unref?.();
+
+    const keepAlive=setInterval(()=>{
+      if(closed||res.writableEnded||res.destroyed)return;
+      res.write(`: ping ${Date.now()}\n\n`);
+    },15000);
+    keepAlive.unref?.();
+
+    const cleanup=()=>{
+      if(closed)return;
+      closed=true;
+      clearInterval(pollTimer);
+      clearInterval(keepAlive);
+    };
+    req.on('close',cleanup);
+    req.on('aborted',cleanup);
+    res.on('close',cleanup);
+    return;
   }
 
   if(pathname.startsWith('/api/')){

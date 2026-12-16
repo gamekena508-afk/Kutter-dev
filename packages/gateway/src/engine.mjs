@@ -4,6 +4,204 @@ import { readFile, writeFile, mkdir, realpath, stat, readdir } from 'node:fs/pro
 import { dirname, isAbsolute, relative, resolve, join, sep } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { CatalogCache } from './optimization.mjs';
+import {
+  ChatCompletionsAdapter,
+  ResponsesAdapter,
+  ModelCapabilityMatrix,
+  ProviderError,
+  ERROR_CODES,
+  executeWithProviderPolicy
+} from './provider-adapters.mjs';
+import {
+  ToolRegistry,
+  createDefaultToolRegistry,
+  registerNativeWorkspaceTools,
+  NATIVE_POLICY_DESCRIPTORS,
+  NATIVE_TOOL_NAMES
+} from './tool-registry.mjs';
+import {
+  MODES,
+  PERMISSIONS,
+  READ_ONLY_MODES,
+  MODE_PROFILES,
+  PERMISSION_PROFILES,
+  EXECUTION_MATRIX_V081,
+  POLICY_ERROR_CODES,
+  migrateLegacyExecution,
+  normalizePolicyExecution,
+  getModeProfile,
+  getPermissionProfile,
+  resolveEffectivePolicy,
+  composeExecutionSystemPrompt,
+  assessActionRisk,
+  evaluateToolPolicy,
+  computeSubagentPolicy,
+  createApprovalGrant,
+  validateApprovalGrant,
+  revalidatePendingGrants,
+  canonicalArgsHash
+} from './execution-policy.mjs';
+import { ToolExecutor } from './tool-executor.mjs';
+import {
+  AgentLoop,
+  formatToolResultForModel,
+  pruneWorkingContextPreservingPairs
+} from './agent-loop.mjs';
+import {
+  JobManager,
+  JOB_STATES,
+  ACTIVE_EXECUTION_STATES,
+  REATTACHABLE_STATES,
+  TERMINAL_STATES
+} from './job-manager.mjs';
+import {
+  parseSkillMarkdown,
+  parseConfiguredSkillDirs,
+  discoverSkillsCatalog,
+  loadSkillBody,
+  loadSkillReference,
+  formatSkillMetadataIndex,
+  selectFilesystemSkillsForTurn,
+  discoverScopedInstructions,
+  registerSkillLoaderTool
+} from './skills-runtime.mjs';
+import {
+  GoalStore,
+  GOAL_STATUSES,
+  CRITERION_KINDS,
+  DEFAULT_GOAL_BUDGETS,
+  normalizeGoalBudgets,
+  normalizeCriteria,
+  parseSlashCommand,
+  captureWorkspaceSnapshot,
+  compareSnapshots,
+  verifyAcceptanceCriteria,
+  formatGoalContextBlock,
+  formatGoalStatusReport,
+  goalRequiresMutation,
+  runGoalCycle
+} from './goal-runtime.mjs';
+import {
+  SUBAGENT_ROLES,
+  READONLY_SUBAGENT_ROLES,
+  MAX_SUBAGENT_DEPTH,
+  DEFAULT_SUBAGENT_BUDGETS,
+  withResourceLock,
+  normalizeSubagentRole,
+  resolveSubagentPolicy,
+  checkModelSupportsTools,
+  createScopedSubagentRegistry,
+  runSubagent,
+  registerDelegationTool
+} from './subagent-runtime.mjs';
+import {
+  isPathContained,
+  resolveWorkspaceFile,
+  resolveWorkspaceDir,
+  ExecutionLogStore,
+  readFileTool,
+  writeFileTool,
+  editFileTool,
+  applyPatchTool,
+  runScriptTool,
+  runCommandTool,
+  runPackageScriptTool,
+  screenshotTool,
+  analyzeImageTool,
+  listFilesTool,
+  findFilesTool,
+  searchTextTool,
+  readLogsTool,
+  searchLogsTool,
+  webSearchTool,
+  webFetchTool,
+  gitStatusTool,
+  gitDiffTool,
+  compareFilesTool,
+  computeUnifiedDiff,
+  applyUnifiedPatch,
+  extractPdfText,
+  resolveNpmCliPath,
+  resolvePythonExecutable
+} from './native-tools.mjs';
+
+export {
+  ToolRegistry,
+  createDefaultToolRegistry,
+  registerNativeWorkspaceTools,
+  MODES,
+  PERMISSIONS,
+  READ_ONLY_MODES,
+  MODE_PROFILES,
+  PERMISSION_PROFILES,
+  EXECUTION_MATRIX_V081,
+  POLICY_ERROR_CODES,
+  migrateLegacyExecution,
+  normalizePolicyExecution,
+  getModeProfile,
+  getPermissionProfile,
+  resolveEffectivePolicy,
+  composeExecutionSystemPrompt,
+  assessActionRisk,
+  evaluateToolPolicy,
+  computeSubagentPolicy,
+  createApprovalGrant,
+  validateApprovalGrant,
+  revalidatePendingGrants,
+  canonicalArgsHash,
+  NATIVE_POLICY_DESCRIPTORS,
+  NATIVE_TOOL_NAMES,
+  ToolExecutor,
+  AgentLoop,
+  formatToolResultForModel,
+  pruneWorkingContextPreservingPairs,
+  JobManager,
+  JOB_STATES,
+  ACTIVE_EXECUTION_STATES,
+  REATTACHABLE_STATES,
+  TERMINAL_STATES,
+  parseSkillMarkdown,
+  parseConfiguredSkillDirs,
+  discoverSkillsCatalog,
+  loadSkillBody,
+  loadSkillReference,
+  formatSkillMetadataIndex,
+  selectFilesystemSkillsForTurn,
+  discoverScopedInstructions,
+  registerSkillLoaderTool,
+  GoalStore,
+  GOAL_STATUSES,
+  CRITERION_KINDS,
+  DEFAULT_GOAL_BUDGETS,
+  normalizeGoalBudgets,
+  normalizeCriteria,
+  parseSlashCommand,
+  captureWorkspaceSnapshot,
+  compareSnapshots,
+  verifyAcceptanceCriteria,
+  formatGoalContextBlock,
+  formatGoalStatusReport,
+  goalRequiresMutation,
+  runGoalCycle,
+  SUBAGENT_ROLES,
+  READONLY_SUBAGENT_ROLES,
+  MAX_SUBAGENT_DEPTH,
+  DEFAULT_SUBAGENT_BUDGETS,
+  withResourceLock,
+  normalizeSubagentRole,
+  resolveSubagentPolicy,
+  checkModelSupportsTools,
+  createScopedSubagentRegistry,
+  runSubagent,
+  registerDelegationTool,
+  isPathContained,
+  ExecutionLogStore,
+  computeUnifiedDiff,
+  applyUnifiedPatch,
+  extractPdfText,
+  resolveNpmCliPath,
+  resolvePythonExecutable
+};
 
 export const HARNESS_CONTEXT_LIMITS = Object.freeze({
   maxMessages: 30,
@@ -91,123 +289,253 @@ const advertisedEffort = item => {
 };
 const safeModel = new RegExp('^[A-Za-z0-9_@./:+-]{1,160}$');
 const safeID = /^[a-zA-Z0-9][\w.:-]{0,127}$/;
-const maxRead = 1024 * 1024;
-const blockedNames = new Set(['.env', '.npmrc', '.pypirc', 'id_rsa', 'id_ed25519']);
-const blockedPath = /(^|[\\/])(?:\.git|node_modules|backups|secrets|credentials|sessions|\.kutter-quarantine)(?:[\\/]|$)/i;
-const blockedExt = /\.(?:pem|p12|pfx|key|sqlite|db|db-wal|db-shm)$/i;
-const real = async p => await realpath(resolve(p));
-const contained = (root, candidate) => {
-  const rel = relative(root.toLowerCase(), candidate.toLowerCase());
-  return rel === '' || (rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel));
-};
-export const MODES = ['orchestrate','execute','plan','review','research'];
-export const PERMISSIONS = ['ask','edits','auto','readonly'];
-export function normalizeExecution(value={}) {
-  const {mode='orchestrate',permission='ask'}=value;
-  if(!MODES.includes(mode)||!PERMISSIONS.includes(permission))throw Error('Invalid execution policy');
-  return {mode,permission};
+export function normalizeExecution(value = {}) {
+  return normalizePolicyExecution(value);
 }
-export function toolDecision(name,execution={}) {
-  const {mode,permission}=normalizeExecution(execution);
-  if(!['write_file','run_test'].includes(name))return 'allow';
-  if(permission==='readonly'||['plan','review','research'].includes(mode))return 'deny';
-  // Running project-controlled code always requires explicit approval.
-  if(name==='run_test')return 'ask';
-  return ['edits','auto'].includes(permission)?'allow':'ask';
+export function toolDecision(name, execution = {}, context = {}) {
+  const descriptor = Object.hasOwn(NATIVE_POLICY_DESCRIPTORS, name)
+    ? NATIVE_POLICY_DESCRIPTORS[name]
+    : { name: String(name || ''), category: 'unknown', sideEffects: true, capabilities: [] };
+  return evaluateToolPolicy(descriptor, normalizeExecution(execution), context).decision;
 }
 export class ToolPolicy {
-  constructor(workspace) { this.workspace = resolve(workspace); this.pending = new Map(); this.tasks = new Map(); }
-  async resolveFile(input, allowNew = false) {
-    if (typeof input !== 'string' || !input || input.includes('\0')) throw new Error('Invalid file path');
-    const root = await real(this.workspace);
-    const supplied = resolve(root, input);
-    if (!contained(root, supplied)) throw new Error('Out of workspace');
-    const rawRelative = relative(root, supplied);
-    if (blockedPath.test(rawRelative) || blockedNames.has(rawRelative.toLowerCase().split(/[\\/]/).at(-1)) || blockedExt.test(rawRelative)) throw new Error('Sensitive path forbidden');
-    const target = allowNew ? join(await real(dirname(supplied)), supplied.split(/[\\/]/).at(-1)) : await real(supplied);
-    if (!contained(root, target)) throw new Error('Symlink/junction escapes workspace');
-    const rel = relative(root, target);
-    if (blockedPath.test(rel) || blockedNames.has(rel.toLowerCase().split(/[\\/]/).at(-1)) || blockedExt.test(rel)) throw new Error('Sensitive path forbidden');
-    return target;
+  constructor(workspace, runtimeContext = {}) {
+    this.workspace = resolve(workspace);
+    this.pending = new Map();
+    this.tasks = new Map();
+    this.logStore = new ExecutionLogStore();
+    this.artifactStore = new Map();
+    this.runtimeContext = runtimeContext || {};
   }
-  async prepare(name, args, execution={}) {
-    if (!['read_file', 'search_text', 'write_file', 'run_test', 'git_diff'].includes(name)) throw new Error('Unknown tool');
-    const decision=toolDecision(name,execution);
-    if(decision==='deny')return {status:'denied',reason:'Execution policy forbids this action'};
-    if(name==='write_file')await this.resolveFile(args.path,true);
-    if (decision==='ask') {
-      const id = randomUUID();
-      const nonce = randomUUID();
-      this.pending.set(id, { name, args, nonce, expiresAt: Date.now() + 120000 });
-      return { status: 'approval_required', id, description: `${name}: ${JSON.stringify(args).slice(0, 250)}` };
+  async resolveFile(input, allowNew = false, options = {}) {
+    return await resolveWorkspaceFile(this.workspace, input, { allowNew, ...options });
+  }
+  async resolveDir(input = '.') {
+    return await resolveWorkspaceDir(this.workspace, input);
+  }
+  revalidatePending(execution = {}, { isolated = false, parentCeiling = null } = {}) {
+    return revalidatePendingGrants(this.pending, execution, {
+      descriptorFor: grant =>
+        Object.hasOwn(NATIVE_POLICY_DESCRIPTORS, grant.name)
+          ? NATIVE_POLICY_DESCRIPTORS[grant.name]
+          : { name: grant.name, source: grant.source || 'native', category: 'unknown', sideEffects: true },
+      isolated,
+      parentCeiling
+    });
+  }
+  policySnapshot(execution, runtimeCtx = {}) {
+    const merged = { ...this.runtimeContext, ...runtimeCtx };
+    const policyRevision = typeof merged.getPolicyRevision === 'function'
+      ? merged.getPolicyRevision()
+      : merged.policyRevision ?? null;
+    const latestExecution = typeof merged.getExecution === 'function' ? merged.getExecution() : execution;
+    return { merged, policyRevision, execution: normalizeExecution(latestExecution) };
+  }
+  revalidateBeforeEffect(name, args, expected, runtimeCtx = {}, { approved = false } = {}) {
+    const { merged, policyRevision, execution } = this.policySnapshot(expected.execution, runtimeCtx);
+    if (expected.policyRevision !== null && policyRevision !== expected.policyRevision) {
+      const err = new Error('Execution policy revision changed before effect');
+      err.code = 'POLICY_CHANGED';
+      throw err;
     }
-    return { status: 'completed', output: await this.execute(name, args) };
+    if (execution.mode !== expected.execution.mode || execution.permission !== expected.execution.permission) {
+      const err = new Error('Execution policy changed before effect');
+      err.code = 'POLICY_CHANGED';
+      throw err;
+    }
+    const decision = evaluateToolPolicy(NATIVE_POLICY_DESCRIPTORS[name], execution, {
+      args,
+      isolated: merged.isolated === true,
+      parentCeiling: merged.parentCeiling ?? null,
+      sessionId: merged.sessionId ?? null,
+      workspace: this.workspace,
+      policyRevision
+    });
+    if (decision.decision === 'deny' || (decision.decision === 'ask' && !approved)) {
+      const err = new Error(decision.reason || 'Execution policy no longer permits this effect');
+      err.code = decision.reasonCode || 'policy_denied';
+      throw err;
+    }
+    return true;
   }
-  async confirm(id, approved, execution={}) {
+  async prepare(name, args = {}, execution = {}, runtimeCtx = {}) {
+    if (!Object.hasOwn(NATIVE_POLICY_DESCRIPTORS, name)) throw new Error('Unknown tool');
+    const normalized = normalizeExecution(execution);
+    const snapshot = this.policySnapshot(normalized, runtimeCtx);
+    const expected = { execution: snapshot.execution, policyRevision: snapshot.policyRevision };
+    const descriptor = NATIVE_POLICY_DESCRIPTORS[name];
+    const evalRes = evaluateToolPolicy(descriptor, normalized, {
+      args,
+      isolated: snapshot.merged.isolated === true,
+      parentCeiling: snapshot.merged.parentCeiling ?? null,
+      sessionId: snapshot.merged.sessionId ?? null,
+      workspace: this.workspace,
+      policyRevision: snapshot.policyRevision
+    });
+    if (evalRes.decision === 'deny') {
+      // Preserve explicit path containment/security error semantics for out-of-workspace / sensitive paths
+      if (['read_file', 'write_file', 'edit_file', 'apply_patch'].includes(name) && typeof args?.path === 'string') {
+        await this.resolveFile(args.path, name === 'write_file', {
+          createParentDirs: name === 'write_file' && args.createDirs === true
+        });
+      }
+      return { status: 'denied', reason: evalRes.reason || 'Execution policy forbids this action', reasonCode: evalRes.reasonCode };
+    }
+    if (['write_file', 'edit_file', 'apply_patch'].includes(name)) {
+      await this.resolveFile(args.path, name === 'write_file', {
+        createParentDirs: name === 'write_file' && args.createDirs === true
+      });
+    }
+    if (evalRes.decision === 'ask') {
+      const grant = createApprovalGrant({
+        sessionId: snapshot.merged.sessionId ?? null,
+        name,
+        args,
+        source: 'native',
+        workspace: this.workspace,
+        policyRevision: snapshot.policyRevision,
+        mode: normalized.mode,
+        permission: normalized.permission,
+        ttlMs: 120000
+      });
+      this.pending.set(grant.id, grant);
+      return {
+        status: 'approval_required',
+        id: grant.id,
+        reasonCode: evalRes.reasonCode,
+        policyRevision: grant.policyRevision,
+        argsHash: grant.argsHash,
+        expiresAt: grant.expiresAt,
+        description: `${name}: ${JSON.stringify(args).slice(0, 250)}`
+      };
+    }
+    try {
+      this.revalidateBeforeEffect(name, args, expected, runtimeCtx);
+      const beforeEffect = () => this.revalidateBeforeEffect(name, args, expected, runtimeCtx);
+      return { status: 'completed', output: await this.execute(name, args, { ...snapshot.merged, ...runtimeCtx, beforeEffect }) };
+    } catch (err) {
+      if (err?.code === 'POLICY_CHANGED' || ['policy_denied', 'isolation_unavailable'].includes(err?.code)) {
+        return { status: 'denied', reason: String(err.message), reasonCode: err.code === 'POLICY_CHANGED' ? 'policy_denied' : err.code };
+      }
+      throw err;
+    }
+  }
+  async confirm(id, approved, execution = {}, runtimeCtx = {}) {
     const request = this.pending.get(id);
     this.pending.delete(id);
     if (!request || request.expiresAt < Date.now()) throw new Error('Approval expired');
-    if (approved !== true || toolDecision(request.name,execution)==='deny') return { status: 'denied' };
-    return { status: 'completed', output: await this.execute(request.name, request.args) };
+    if (approved !== true) return {
+      status: 'denied',
+      reason: approved === false ? 'Operator denied tool approval' : 'Tool approval was not granted',
+      reasonCode: approved === false ? 'operator_denied' : 'approval_not_granted'
+    };
+    const normalized = normalizeExecution(execution);
+    const snapshot = this.policySnapshot(normalized, runtimeCtx);
+    if (request.policyRevision !== null && snapshot.policyRevision !== request.policyRevision) {
+      return { status: 'denied', reason: 'Execution policy revision changed since approval', reasonCode: 'policy_denied' };
+    }
+    if (snapshot.execution.mode !== normalized.mode || snapshot.execution.permission !== normalized.permission) {
+      return { status: 'denied', reason: 'Execution policy changed since approval', reasonCode: 'policy_denied' };
+    }
+    const grantCheck = validateApprovalGrant(request, {
+      sessionId: runtimeCtx.sessionId ?? this.runtimeContext?.sessionId ?? null,
+      toolName: request.name,
+      args: request.args,
+      workspace: this.workspace,
+      policyRevision: snapshot.policyRevision,
+      mode: normalized.mode,
+      permission: normalized.permission,
+      nonce: request.nonce
+    });
+    if (!grantCheck.valid) {
+      return { status: 'denied', reason: grantCheck.reason || 'Approval grant invalidated' };
+    }
+    const evalRes = evaluateToolPolicy(
+      Object.hasOwn(NATIVE_POLICY_DESCRIPTORS, request.name)
+        ? NATIVE_POLICY_DESCRIPTORS[request.name]
+        : { name: request.name, category: 'unknown', sideEffects: true },
+      normalized,
+      {
+        args: request.args,
+        isolated: snapshot.merged.isolated === true,
+        parentCeiling: snapshot.merged.parentCeiling ?? null,
+        sessionId: snapshot.merged.sessionId ?? null,
+        workspace: this.workspace,
+        policyRevision: snapshot.policyRevision
+      }
+    );
+    if (evalRes.decision === 'deny') {
+      return { status: 'denied', reason: evalRes.reason || 'Execution policy forbids this action' };
+    }
+    try {
+      const expected = { execution: normalized, policyRevision: snapshot.policyRevision };
+      this.revalidateBeforeEffect(request.name, request.args, expected, runtimeCtx, { approved: true });
+      const beforeEffect = () => this.revalidateBeforeEffect(request.name, request.args, expected, runtimeCtx, { approved: true });
+      return { status: 'completed', output: await this.execute(request.name, request.args, { ...snapshot.merged, ...runtimeCtx, beforeEffect }) };
+    } catch (err) {
+      if (err?.code === 'POLICY_CHANGED' || ['policy_denied', 'isolation_unavailable'].includes(err?.code)) {
+        return { status: 'denied', reason: String(err.message), reasonCode: err.code === 'POLICY_CHANGED' ? 'policy_denied' : err.code };
+      }
+      throw err;
+    }
   }
-  async execute(name, args) {
-    if (name === 'read_file') {
-      const path = await this.resolveFile(args.path);
-      const s = await stat(path);
-      if (!s.isFile() || s.size > maxRead) throw new Error('Not a bounded regular file');
-      return (await readFile(path, 'utf8')).slice(0, maxRead);
+  async execute(name, args = {}, runtimeCtx = {}) {
+    const ctx = {
+      ...this.runtimeContext,
+      logStore: this.logStore,
+      artifactStore: this.artifactStore,
+      ...runtimeCtx
+    };
+    switch (name) {
+      case 'read_file':
+        return await readFileTool(this.workspace, args);
+      case 'write_file':
+        return await writeFileTool(this.workspace, args, ctx);
+      case 'edit_file':
+        return await editFileTool(this.workspace, args, ctx);
+      case 'apply_patch':
+        return await applyPatchTool(this.workspace, args, ctx);
+      case 'run_script':
+        return await runScriptTool(this.workspace, args, ctx);
+      case 'run_command':
+        return await runCommandTool(this.workspace, args, ctx);
+      case 'run_test':
+        return await runPackageScriptTool(this.workspace, 'test', args, ctx);
+      case 'screenshot':
+        return await screenshotTool(args, ctx);
+      case 'analyze_image':
+        return await analyzeImageTool(this.workspace, args, ctx);
+      case 'list_files':
+        return await listFilesTool(this.workspace, args);
+      case 'find_files':
+        return await findFilesTool(this.workspace, args);
+      case 'search_text':
+        return await searchTextTool(this.workspace, args);
+      case 'read_logs':
+        return await readLogsTool(this.workspace, args, ctx);
+      case 'search_logs':
+        return await searchLogsTool(this.workspace, args, ctx);
+      case 'web_search':
+        return await webSearchTool(args, ctx);
+      case 'web_fetch':
+        return await webFetchTool(args, ctx);
+      case 'git_status':
+        return await gitStatusTool(this.workspace, args);
+      case 'git_diff':
+        return await gitDiffTool(this.workspace, args);
+      case 'compare_files':
+        return await compareFilesTool(this.workspace, args);
+      case 'lint':
+        return await runPackageScriptTool(this.workspace, 'lint', args, ctx);
+      case 'typecheck':
+        return await runPackageScriptTool(this.workspace, 'typecheck', args, ctx);
+      case 'build':
+        return await runPackageScriptTool(this.workspace, 'build', args, ctx);
+      case 'verify':
+        return await runPackageScriptTool(this.workspace, 'verify', args, ctx);
+      default:
+        throw new Error('No tool implementation');
     }
-    if (name === 'write_file') {
-      if (typeof args.content !== 'string' || Buffer.byteLength(args.content) > maxRead) throw new Error('Invalid content');
-      const path = await this.resolveFile(args.path, true);
-      await writeFile(path, args.content, { flag: 'wx' }); // M07: safe create-only, overwrite not exposed
-      return { path, bytes: Buffer.byteLength(args.content), sha256: createHash('sha256').update(args.content).digest('hex') };
-    }
-    if (name === 'search_text') {
-      if (typeof args.query !== 'string' || args.query.length < 1 || args.query.length > 120) throw new Error('Invalid search');
-      const root = await real(this.workspace);
-      const matches = [];
-      const walk = async (dir, depth = 0) => {
-        if (depth > 5 || matches.length >= 60) return;
-        for (const item of await readdir(dir, { withFileTypes: true })) {
-          if (matches.length >= 60) break;
-          if (item.isSymbolicLink() || blockedPath.test(item.name) || item.name.startsWith('.')) continue;
-          const path = join(dir, item.name);
-          if (item.isDirectory()) { await walk(path, depth + 1); continue; }
-          if (!item.isFile() || blockedExt.test(item.name)) continue;
-          const s = await stat(path); if (s.size > 256000) continue;
-          const content = await readFile(path, 'utf8').catch(() => '');
-          const line = content.split(/\r?\n/).findIndex(value => value.includes(args.query));
-          if (line >= 0) matches.push({ path: relative(root, path), line: line + 1 });
-        }
-      };
-      await walk(root);
-      return matches;
-    }
-    if (name === 'run_test') {
-      // only npm tests, without shell syntax, within the selected workspace
-      const root = await real(this.workspace);
-      const packageJson = JSON.parse(await readFile(join(root, 'package.json'), 'utf8'));
-      if (typeof packageJson.scripts?.test !== 'string') throw new Error('Project has no test script');
-      const result = await new Promise((res, rej) => {
-        const proc = spawn(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['test'], { cwd: root, shell: false, windowsHide: true, env: { ...process.env, CI: 'true' } });
-        let output = '';
-        const limit = chunk => { if (output.length < 50000) output += chunk.toString().slice(0, 50000 - output.length); };
-        proc.stdout.on('data', limit); proc.stderr.on('data', limit);
-        const timeout = setTimeout(() => proc.kill(), 60000);
-        proc.once('error', rej); proc.once('close', code => { clearTimeout(timeout); res({ code, output }); });
-      });
-      return result;
-    }
-    if (name === 'git_diff') {
-      const root = await real(this.workspace);
-      return await new Promise((res, rej) => {
-        const proc = spawn('git', ['--no-pager', 'diff', '--', '.'], { cwd: root, shell: false, windowsHide: true });
-        let output = ''; const append=chunk=>{if(output.length<50000)output+=chunk.toString().slice(0,50000-output.length);};proc.stdout.on('data',append);proc.stderr.on('data',append);
-        proc.once('error', rej); proc.once('close', code => res({ code, output }));
-      });
-    }
-    throw new Error('No tool implementation');
   }
 }
 
@@ -220,7 +548,14 @@ export class SessionStore {
       CREATE TABLE IF NOT EXISTS messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id), role TEXT NOT NULL CHECK(role IN ('user','assistant')), content TEXT NOT NULL, created_at TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS messages_session ON messages(session_id, created_at);
       CREATE TABLE IF NOT EXISTS session_favorites (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, created_at TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS session_execution (session_id TEXT PRIMARY KEY REFERENCES sessions(id), mode TEXT NOT NULL, permission TEXT NOT NULL);`);
+      CREATE TABLE IF NOT EXISTS session_execution (session_id TEXT PRIMARY KEY REFERENCES sessions(id), mode TEXT NOT NULL, permission TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE IF NOT EXISTS session_compactions (session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE, compacted_before_rowid INTEGER NOT NULL DEFAULT 0, summary TEXT NOT NULL DEFAULT '', compacted_count INTEGER NOT NULL DEFAULT 0, updated_at TEXT NOT NULL);`);
+    // Migrate pre-V08.1 databases safely without touching existing rows
+    try {
+      this.db.exec('ALTER TABLE session_execution ADD COLUMN revision INTEGER NOT NULL DEFAULT 1;');
+    } catch {
+      // Column already exists
+    }
   }
   create(workspace) {
     const id = randomUUID(), now = new Date().toISOString();
@@ -234,11 +569,29 @@ export class SessionStore {
   }
   execution(sessionId) {
     if(!this.db.prepare('SELECT id FROM sessions WHERE id=?').get(sessionId))throw Error('Unknown session');
-    return normalizeExecution(this.db.prepare('SELECT mode,permission FROM session_execution WHERE session_id=?').get(sessionId)??{});
+    const row = this.db.prepare('SELECT mode,permission FROM session_execution WHERE session_id=?').get(sessionId);
+    return row ? migrateLegacyExecution(row) : normalizeExecution({});
+  }
+  executionRevision(sessionId) {
+    if(!this.db.prepare('SELECT id FROM sessions WHERE id=?').get(sessionId))throw Error('Unknown session');
+    const row = this.db.prepare('SELECT revision FROM session_execution WHERE session_id=?').get(sessionId);
+    return Number.isSafeInteger(row?.revision) && row.revision >= 1 ? row.revision : 1;
+  }
+  executionState(sessionId, { isolated = false } = {}) {
+    if(!this.db.prepare('SELECT id FROM sessions WHERE id=?').get(sessionId))throw Error('Unknown session');
+    const row = this.db.prepare('SELECT mode,permission,revision FROM session_execution WHERE session_id=?').get(sessionId);
+    const { mode, permission } = row ? migrateLegacyExecution(row) : normalizeExecution({});
+    const revision = Number.isSafeInteger(row?.revision) && row.revision >= 1 ? row.revision : 1;
+    return {
+      mode,
+      permission,
+      revision,
+      effective: resolveEffectivePolicy({ mode, permission }, { isolated, revision })
+    };
   }
   setExecution(sessionId,value) {
     this.execution(sessionId);const {mode,permission}=normalizeExecution(value);
-    this.db.prepare('INSERT INTO session_execution VALUES(?,?,?) ON CONFLICT(session_id) DO UPDATE SET mode=excluded.mode,permission=excluded.permission').run(sessionId,mode,permission);
+    this.db.prepare('INSERT INTO session_execution(session_id,mode,permission,revision) VALUES(?,?,?,2) ON CONFLICT(session_id) DO UPDATE SET mode=excluded.mode,permission=excluded.permission,revision=session_execution.revision+1').run(sessionId,mode,permission);
     return {mode,permission};
   }
   favorite(sessionId, enabled) {
@@ -252,11 +605,63 @@ export class SessionStore {
     if (!safeID.test(sessionId)) throw new Error('Invalid session ID');
     return this.db.prepare('SELECT id,role,content,created_at as createdAt FROM messages WHERE session_id=? ORDER BY rowid ASC').all(sessionId);
   }
-  recentMessages(sessionId,limit=100) {
+  recentMessages(sessionId,limit=100,{applyCompaction=false}={}) {
     if (!safeID.test(sessionId)||!Number.isSafeInteger(limit)||limit<1||limit>200) throw Error('Invalid history window');
     const total=this.db.prepare('SELECT count(*) n FROM messages WHERE session_id=?').get(sessionId).n;
-    const messages=this.db.prepare('SELECT id,role,content,created_at as createdAt FROM messages WHERE session_id=? ORDER BY rowid DESC LIMIT ?').all(sessionId,limit).reverse();
-    return {total,messages};
+    const comp=applyCompaction?this.compactionState(sessionId):null;
+    const minRowId=comp?.compactedBeforeRowid??0;
+    const messages=minRowId>0
+      ? this.db.prepare('SELECT id,role,content,created_at as createdAt FROM messages WHERE session_id=? AND rowid>? ORDER BY rowid DESC LIMIT ?').all(sessionId,minRowId,limit).reverse()
+      : this.db.prepare('SELECT id,role,content,created_at as createdAt FROM messages WHERE session_id=? ORDER BY rowid DESC LIMIT ?').all(sessionId,limit).reverse();
+    return {total,messages,compaction:comp};
+  }
+  compactionState(sessionId) {
+    if (!safeID.test(sessionId)) throw new Error('Invalid session ID');
+    const row=this.db.prepare('SELECT compacted_before_rowid as compactedBeforeRowid, summary, compacted_count as compactedCount, updated_at as updatedAt FROM session_compactions WHERE session_id=?').get(sessionId);
+    return row ?? null;
+  }
+  compact(sessionId, { keepLast = 4, instruction = '' } = {}) {
+    if (!safeID.test(sessionId)) throw new Error('Invalid session ID');
+    if (!this.db.prepare('SELECT id FROM sessions WHERE id=?').get(sessionId)) throw new Error('Unknown session');
+    const safeKeep = Math.max(0, Math.min(20, Number(keepLast) || 0));
+    const rows = this.db.prepare('SELECT rowid, role, content, created_at as createdAt FROM messages WHERE session_id=? ORDER BY rowid ASC').all(sessionId);
+    if (rows.length <= safeKeep) {
+      return {
+        sessionId,
+        totalMessages: rows.length,
+        compactedCount: 0,
+        keptCount: rows.length,
+        summary: this.compactionState(sessionId)?.summary || '',
+        preservedInDatabase: true
+      };
+    }
+    const cutoffIdx = rows.length - safeKeep;
+    const toCompact = rows.slice(0, cutoffIdx);
+    const cutoffRowid = toCompact.at(-1).rowid;
+    const bullets = toCompact.slice(-12).map(m => `- [${m.role}] ${String(m.content).replace(/\s+/g, ' ').trim().slice(0, 180)}`);
+    const header = `Compactação não destrutiva (${toCompact.length} mensagens anteriores preservadas no banco; ${safeKeep} recentes mantidas na janela).`;
+    const extra = instruction ? `\nFoco solicitado: ${String(instruction).slice(0, 300)}` : '';
+    const summary = `${header}${extra}\n${bullets.join('\n')}`.slice(0, 4000);
+    const now = new Date().toISOString();
+    this.db.prepare(`
+      INSERT INTO session_compactions(session_id, compacted_before_rowid, summary, compacted_count, updated_at)
+      VALUES(?,?,?,?,?)
+      ON CONFLICT(session_id) DO UPDATE SET
+        compacted_before_rowid=excluded.compacted_before_rowid,
+        summary=excluded.summary,
+        compacted_count=excluded.compacted_count,
+        updated_at=excluded.updated_at
+    `).run(sessionId, cutoffRowid, summary, toCompact.length, now);
+    return {
+      sessionId,
+      totalMessages: rows.length,
+      compactedCount: toCompact.length,
+      keptCount: safeKeep,
+      compactedBeforeRowid: cutoffRowid,
+      summary,
+      preservedInDatabase: true,
+      updatedAt: now
+    };
   }
   add(sessionId, role, content) {
     if (!safeID.test(sessionId) || !['user','assistant'].includes(role) || typeof content !== 'string' || content.length > 20000) throw new Error('Invalid message');
@@ -276,8 +681,15 @@ export class NoniClient {
     const u = new URL(baseUrl);
     if (u.protocol !== 'http:' || u.hostname !== '127.0.0.1' || u.pathname !== '/' || u.search || u.hash) throw new Error('Only local Noni gateway permitted');
     this.baseUrl = u.origin;
-    this.catalogCache=new CatalogCache();
-    this.catalogPath=catalogPath||new URL('../../../config/noni-routes.json', import.meta.url);
+    this.catalogCache = new CatalogCache();
+    this.catalogPath = catalogPath || new URL('../../../config/noni-routes.json', import.meta.url);
+    this.capabilities = new ModelCapabilityMatrix();
+    const dynamicFetch = (...args) => globalThis.fetch(...args);
+    const onHttpError = () => this.catalogCache.invalidate();
+    this.adapters = {
+      chat_completions: new ChatCompletionsAdapter({ baseUrl: this.baseUrl, fetchImpl: dynamicFetch, onHttpError }),
+      responses: new ResponsesAdapter({ baseUrl: this.baseUrl, fetchImpl: dynamicFetch, onHttpError })
+    };
   }
   async call(path, options={}) {
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 45000);
@@ -289,6 +701,7 @@ export class NoniClient {
     } finally { clearTimeout(timer); }
   }
   async models(options={fresh:true}) { return this.catalogCache.get(()=>this.loadModels(),options); }
+  getModelCapabilities(modelId) { return this.capabilities.get(modelId); }
   async loadModels() {
     // Keep audited routes visible as offline metadata when Noni is unavailable.
     let values = [], cacheable=false;
@@ -310,12 +723,14 @@ export class NoniClient {
         const verified = Array.isArray(candidate.effortLevelsVerified) ? candidate.effortLevelsVerified.filter(x => allowedEffort.has(x)) : [];
         const levels = verified.length ? verified : advertisedEffort(found);
         const ctxInfo = resolveContextInfo(candidate, found);
+        const capabilityMatrix = this.capabilities.upsertDerived(candidate.id, { catalogEntry: candidate, liveEntry: found || null });
         rows.push({
           id: candidate.id, label: candidate.label, providerId: group.id, provider: group.label,
           source: 'audit', auditStatus: candidate.auditStatus === 'APPROVED' ? 'approved' : 'smoke',
           online: !!found, thinkingSupported: !!found && levels.length > 0,
           effortLevels: !!found ? levels : [], effortStatus: verified.length ? 'verified' : levels.length ? 'advertised' : 'unavailable',
           vision: found?.capabilities?.vision===true, streamUsage: advertisedStreamUsage(found),
+          capabilityMatrix,
           ...ctxInfo
         });
         live.delete(candidate.id);
@@ -325,66 +740,180 @@ export class NoniClient {
       const prefix = id.includes('/') ? id.split('/')[0] : (item.owned_by === 'combo' ? 'combos' : item.owned_by || 'other');
       const providerId = /^[a-z0-9-]{1,50}$/.test(prefix) ? prefix : 'other';
       const ctxInfo = resolveContextInfo(null, item);
+      const capabilityMatrix = this.capabilities.upsertDerived(id, { catalogEntry: null, liveEntry: item });
       rows.push({
         id, label: id, providerId, provider: providerId === 'combos' ? 'Combos (Noni)' : providerId,
         source: 'live', auditStatus: 'experimental', online: true, vision:item?.capabilities?.vision===true, streamUsage:advertisedStreamUsage(item),
         thinkingSupported: advertisedEffort(item).length > 0,
         effortLevels: advertisedEffort(item), effortStatus: advertisedEffort(item).length ? 'advertised' : 'unavailable',
+        capabilityMatrix,
         ...ctxInfo
       });
     }
     return {value:rows,cacheable};
   }
-  async chat({model, messages, effort, onDelta, signal}) {
-    if (!safeModel.test(model) || !Array.isArray(messages) || messages.length > 30 || !messages.length) throw new Error('Invalid model request');
-    const valid = messages.every(m => ['user','assistant','system'].includes(m.role) && (typeof m.content === 'string' && m.content.length <= 20000 || m.role==='user'&&Array.isArray(m.content)&&m.content.length<=5&&m.content.every(p=>p.type==='text'&&typeof p.text==='string'&&p.text.length<=20000||p.type==='image_url'&&typeof p.image_url?.url==='string'&&/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(p.image_url.url)&&p.image_url.url.length<=6000000)));
-    if(messages.some(m=>Array.isArray(m.content))){const route=(await this.models({fresh:false})).find(x=>x.id===model);if(!route?.online||!route.vision)throw Error('Selected route has no advertised vision capability');}
-    if (!valid) throw new Error('Invalid message history');
+  async completeTurn({
+    model,
+    messages,
+    input,
+    tools,
+    toolChoice,
+    effort,
+    protocol = 'chat_completions',
+    previousResponseId = null,
+    stream = false,
+    onDelta,
+    onToolCallDelta,
+    signal,
+    timeoutMs,
+    fallback = null,
+    hasSideEffects = false,
+    reconciled = false,
+    allowPaidFallback = false,
+    maxRetries = 0
+  }) {
+    if (!safeModel.test(model)) throw new Error('Invalid model request');
+    if (protocol !== 'chat_completions' && protocol !== 'responses') {
+      throw new ProviderError(ERROR_CODES.PROVIDER_UNSUPPORTED, `Unsupported protocol: ${protocol}`, { protocol, model });
+    }
+    const items = protocol === 'responses' ? input : messages;
+    const hasMultimodal = Array.isArray(items) && items.some(m => Array.isArray(m?.content));
+    if (hasMultimodal) {
+      const route = (await this.models({ fresh: false })).find(x => x.id === model);
+      if (!route?.online || !route.vision) throw new Error('Selected route has no advertised vision capability');
+    }
     if (effort !== undefined) {
       if (!allowedEffort.has(effort)) throw new Error('Invalid thinking effort');
-      const routes = await this.models({fresh:false});
+      const routes = await this.models({ fresh: false });
       const selected = routes.find(x => x.id === model);
       if (!selected?.online || !selected.effortLevels.includes(effort)) throw new Error('Thinking effort not advertised by this model');
     }
-    const body = { model, messages, stream: Boolean(onDelta) };
-    if (effort) body.reasoning_effort = effort;
-    // Only send provider-specific optional fields when the route explicitly advertises them.
-    // Do not add a network lookup just to discover this during a plain chat.
-    if(onDelta&&this.catalogCache.peek()?.some(x=>x.id===model&&x.online&&x.streamUsage))body.stream_options={include_usage:true};
-    if(onDelta){
-      const timeout=AbortSignal.timeout(90000);
-      const response=await fetch(this.baseUrl+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json','accept':'text/event-stream, application/json'},body:JSON.stringify(body),signal:signal?AbortSignal.any([signal,timeout]):timeout});
-      if(!response.ok){this.catalogCache.invalidate();throw Error('Noni returned HTTP '+response.status);}
-      if(!response.headers.get('content-type')?.includes('text/event-stream')){
-        const payload=await response.json();const text=payload?.choices?.[0]?.message?.content;
-        if(typeof text!=='string')throw Error('Model did not return text');
-        return {text,usage:payload.usage??null,model:payload.model??model,streamed:false};
+
+    const invokeOne = async req => {
+      const cachedRoutes = this.catalogCache.peek();
+      const cachedRoute = cachedRoutes?.find(x => x.id === req.model);
+      const routeCaps = this.capabilities.entries.has(req.model)
+        ? this.capabilities.get(req.model)
+        : cachedRoute?.capabilityMatrix ?? null;
+      const streamUsage = Boolean(cachedRoute?.online && cachedRoute?.streamUsage);
+      const adapter = this.adapters[req.protocol];
+      if (!adapter) {
+        throw new ProviderError(ERROR_CODES.PROVIDER_UNSUPPORTED, `Unsupported protocol: ${req.protocol}`, {
+          protocol: req.protocol,
+          model: req.model
+        });
       }
-      let pending='',text='',usage=null,returned=model,done=false,finished=false;
-      const consume=line=>{
-        if(!line.startsWith('data:'))return;
-        const value=line.slice(5).trim();if(value==='[DONE]'){done=true;return;}if(!value)return;
-        const payload=JSON.parse(value);if(payload.error)throw Error('Upstream streaming error');
-        returned=payload.model??returned;
-        if(payload.usage&&typeof payload.usage==='object'){
-          const u=payload.usage,previous=usage||{};usage={...previous,...u};
-          for(const key of ['prompt_tokens_details','input_tokens_details'])if(u[key])usage[key]={...(previous[key]||{}),...u[key]};
-        }
-        if(payload.choices?.[0]?.finish_reason!=null)finished=true;
-        const delta=payload.choices?.[0]?.delta?.content;
-        if(typeof delta==='string'&&delta){text+=delta;if(text.length>20000)throw Error('Response exceeds storage bound');onDelta(delta);}
-      };
-      const decoder=new TextDecoder();
-      for await(const chunk of response.body){pending+=decoder.decode(chunk,{stream:true});const lines=pending.split('\n');pending=lines.pop();for(const line of lines)consume(line.trimEnd());if(done)break;}
-      pending+=decoder.decode();if(pending.trim())consume(pending.trimEnd());
-      if(!done&&!finished)throw Error('Upstream SSE closed before completion');
-      if(!text)throw Error('Model did not return streamed text');
-      return {text,usage,model:returned,streamed:true};
+      if (req.protocol === 'responses') {
+        return await adapter.complete({
+          model: req.model,
+          input: req.input,
+          tools: req.tools,
+          toolChoice: req.toolChoice,
+          previousResponseId: req.previousResponseId,
+          effort: req.effort,
+          stream: req.stream,
+          onDelta: req.onDelta,
+          onToolCallDelta: req.onToolCallDelta,
+          signal: req.signal,
+          timeoutMs: req.timeoutMs,
+          routeCapabilities: routeCaps
+        });
+      }
+      return await adapter.complete({
+        model: req.model,
+        messages: req.messages,
+        tools: req.tools,
+        toolChoice: req.toolChoice,
+        effort: req.effort,
+        stream: req.stream,
+        onDelta: req.onDelta,
+        onToolCallDelta: req.onToolCallDelta,
+        signal: req.signal,
+        timeoutMs: req.timeoutMs,
+        streamUsage,
+        routeCapabilities: routeCaps
+      });
+    };
+
+    return await executeWithProviderPolicy({
+      invoke: invokeOne,
+      request: {
+        model,
+        messages,
+        input,
+        tools,
+        toolChoice,
+        effort,
+        protocol,
+        previousResponseId,
+        stream: Boolean(stream || onDelta || onToolCallDelta),
+        onDelta,
+        onToolCallDelta,
+        signal,
+        timeoutMs
+      },
+      fallback,
+      hasSideEffects,
+      reconciled,
+      allowPaidFallback,
+      maxRetries
+    });
+  }
+  async chat({
+    model,
+    messages,
+    effort,
+    onDelta,
+    signal,
+    tools,
+    toolChoice,
+    allowToolOnly = false,
+    protocol = 'chat_completions',
+    previousResponseId = null,
+    onToolCallDelta,
+    fallback = null,
+    hasSideEffects = false,
+    reconciled = false,
+    allowPaidFallback = false,
+    maxRetries = 0
+  }) {
+    if (!safeModel.test(model) || !Array.isArray(messages) || (!tools?.length && !allowToolOnly && messages.length > 30) || !messages.length) {
+      throw new Error('Invalid model request');
     }
-    const response = await this.call('/v1/chat/completions',{ method:'POST', headers:{'content-type':'application/json'}, body:JSON.stringify(body),signal});
-    const text = response?.choices?.[0]?.message?.content;
-    if (typeof text !== 'string') throw new Error('Model did not return text');
-    return { text, usage: response.usage ?? null, model: response.model ?? model };
+    const turn = await this.completeTurn({
+      model,
+      messages: protocol === 'chat_completions' ? messages : undefined,
+      input: protocol === 'responses' ? messages : undefined,
+      tools,
+      toolChoice,
+      effort,
+      protocol,
+      previousResponseId,
+      stream: Boolean(onDelta || onToolCallDelta),
+      onDelta,
+      onToolCallDelta,
+      signal,
+      fallback,
+      hasSideEffects,
+      reconciled,
+      allowPaidFallback,
+      maxRetries
+    });
+    const expectsTextOnly = !Array.isArray(tools) || tools.length === 0 ? !allowToolOnly : false;
+    if (expectsTextOnly && turn.toolCalls.length > 0 && !turn.text) {
+      throw new Error(turn.streamed ? 'Model did not return streamed text' : 'Model did not return text');
+    }
+    const base = { text: turn.text, usage: turn.usage ?? null, model: turn.model };
+    if (onDelta || turn.streamed) base.streamed = turn.streamed;
+    if (tools?.length || allowToolOnly || turn.toolCalls.length) {
+      base.toolCalls = turn.toolCalls;
+      base.invalidToolCalls = turn.invalidToolCalls;
+      base.finishReason = turn.finishReason;
+      base.latencyMs = turn.latencyMs;
+      base.ttftMs = turn.ttftMs;
+      base.responseId = turn.responseId;
+    }
+    return base;
   }
 }
 export class OpenCodeCli {

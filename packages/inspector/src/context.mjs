@@ -9,7 +9,7 @@ const cost=m=>String(m.content).length+32;
 const textEstimate=messages=>messages.reduce((n,m)=>n+estimatedTokens(m.content)+8,0);
 const block=p=>'['+p.name+' — '+p.source+']\n'+p.content;
 const order=(a,b)=>a.id.localeCompare(b.id,'en');
-export function assembleContext({inspector,projectId,sessionId,history=[],userDraft='',memories=[],skills=[],model=null,query='',policy='',historyChars=24000,maxHistoryMessages=16,totalHistoryCount=null}){
+export function assembleContext({inspector,projectId,sessionId,history=[],userDraft='',memories=[],skills=[],instructions=[],skillIndex='',goal='',compactionSummary='',model=null,query='',policy='',historyChars=24000,maxHistoryMessages=16,totalHistoryCount=null}){
   const parts=[],warnings=[],seen=new Set();
   let duplicates=0,omittedMemories=0;
   const add=p=>{
@@ -18,13 +18,40 @@ export function assembleContext({inspector,projectId,sessionId,history=[],userDr
     if(seen.has(hash)){duplicates++;return;}
     seen.add(hash);parts.push(p);
   };
-  // Policy is always first and never discarded. Prompt bodies remain intact.
+  // Policy is always first and never discarded. Active goal is protected right after policy so it survives /compact & reload.
   if(policy)add({id:'execution-policy',kind:'policy',name:'Modo e permissões',source:'session_execution',content:policy});
+  if(typeof goal==='string'&&goal.trim())add({id:'active-goal',kind:'goal',name:'Objetivo persistente (/goal)',source:'goal-store',protected:true,content:goal.trim()});
+  if(typeof compactionSummary==='string'&&compactionSummary.trim())add({id:'compaction-summary',kind:'compaction',name:'Resumo de histórico compactado',source:'session-compact',content:compactionSummary.trim()});
   const prompts=inspector.modules(projectId).filter(x=>x.enabled);
   for(const p of prompts)
     add({id:'prompt-'+p.id,kind:'prompt',name:p.name,source:'authorial-v'+p.version,content:String(p.content||'')});
-  for(const item of skills.slice(0,3).map(s=>({...s,id:String(s.id)})).sort(order))
-    add({id:'skill-'+item.id,kind:'skill',name:'Skill '+item.id,source:(item.source==='user-authorial'?'authorial-skill-v':'evolution-v')+item.version,reason:item.reason||'Approved Skill matched request text',content:String(item.content||'')});
+  for(const inst of (Array.isArray(instructions)?instructions:[])){
+    if(!inst||typeof inst.content!=='string')continue;
+    add({id:String(inst.id||'instruction'),kind:'instruction',name:String(inst.name||'Instruções'),source:String(inst.source||'scoped-instruction'),sha256:inst.sha256||digest(inst.content),scope:inst.scope||'workspace',subordinateToHostPolicy:true,content:inst.content});
+  }
+  if(typeof skillIndex==='string'&&skillIndex.trim()){
+    add({id:'skills-catalog-index',kind:'skill-index',name:'Skills disponíveis (metadados)',source:'skills-discovery',content:skillIndex.trim()});
+  }
+  for(const item of skills.slice(0,3).map(s=>({...s,id:String(s.id)})).sort(order)){
+    const srcLabel=item.source==='user-authorial'
+      ? 'authorial-skill-v'+item.version
+      : item.source==='evolution'||!item.source
+        ? 'evolution-v'+item.version
+        : `${item.source}-v${item.version}`;
+    add({
+      id:'skill-'+item.id,
+      kind:'skill',
+      name:'Skill '+item.id,
+      source:srcLabel,
+      provenance:item.provenance||item.source||'evolution',
+      version:String(item.version??'1'),
+      sha256:item.sha256||digest(String(item.content||'')),
+      declaredTools:Array.isArray(item.declaredTools)?item.declaredTools:[],
+      loadedReferences:Array.isArray(item.loadedReferences)?item.loadedReferences:[],
+      reason:item.reason||'Approved Skill matched request text',
+      content:String(item.content||'')
+    });
+  }
   const stable=parts.map(block).join('\n\n');
   // Split long stable modules at boundaries; each provider message is limited to 20k chars.
   const pack=blocks=>{

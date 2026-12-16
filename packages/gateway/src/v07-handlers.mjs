@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, realpath, stat, writeFile, copyFile } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { CentralConfigStore, discoverLocalServices, testProviderEndpoint } from '../../config/src/store.mjs';
-import { HARNESS_CONTEXT_LIMITS, ToolPolicy } from './engine.mjs';
+import { HARNESS_CONTEXT_LIMITS, ToolPolicy, composeExecutionSystemPrompt } from './engine.mjs';
 import { projectKey, redact } from '../../inspector/src/index.mjs';
 import { assembleContext } from '../../inspector/src/context.mjs';
 
@@ -250,8 +250,7 @@ export function createV07Handlers({
           throw new Error('Conteúdo inválido ou acima de 512 KB');
         }
         if (sessionId) {
-          const exec = store.execution(sessionId);
-          if (exec.permission === 'readonly' || ['plan', 'review', 'research'].includes(exec.mode)) {
+          if (store.executionState(sessionId).effective.effectiveReadOnly) {
             throw new Error('Política atual da sessão é somente leitura');
           }
         }
@@ -446,16 +445,7 @@ export function createV07Handlers({
           }
           const recentWindow = target.sessionId ? store.recentMessages(target.sessionId) : { messages: [], total: 0 };
           const execution = target.sessionId ? store.execution(target.sessionId) : { mode: 'orchestrate', permission: 'ask' };
-          const modeInstructions = {
-            orchestrate: 'Coordinate and plan tasks; do not claim unavailable tools.',
-            execute: 'Execute only authorized actions; report actual results.',
-            plan: 'Plan only; do not mutate files.',
-            review: 'Review only; do not mutate files.',
-            research: 'Research only; do not mutate files.'
-          };
-          const policyText =
-            'Execution mode: ' + execution.mode + '. ' + (modeInstructions[execution.mode] || '') +
-            ' Permission policy: ' + execution.permission + '. Runtime policy is authoritative; never claim actions not performed.';
+          const policyText = composeExecutionSystemPrompt(execution, { isolated: false });
           const assembled = assembleContext({
             inspector,
             projectId: target.projectId,
@@ -542,12 +532,66 @@ export function createV07Handlers({
           ? 'Thinking ativo (' + activeEffort + '): tokens internos de raciocínio consomem orçamento de saída no provedor e não são medidos antes do envio.'
           : null;
 
+        // P10 observability: account for tool schemas, observed tool results, rounds, output reserve and cache (never inventing measurements)
+        let toolsSchemaEstimatedTokens = 0;
+        let toolResultsEstimatedTokens = 0;
+        let observedRounds = 0;
+        let observedCacheTokens = null;
+        let observedInputTokens = null;
+        let observedOutputTokens = null;
+        if (target.sessionId) {
+          try {
+            const recentTrace = inspector.events(target.projectId, target.sessionId, 80);
+            const lastModelReq = recentTrace.find(e => e.eventType === 'model.request' || (e.stage === 'model' && e.detail?.input?.toolSchemaEstimatedTokens != null));
+            if (typeof lastModelReq?.detail?.input?.toolSchemaEstimatedTokens === 'number') {
+              toolsSchemaEstimatedTokens = lastModelReq.detail.input.toolSchemaEstimatedTokens;
+            }
+            const toolEvs = recentTrace.filter(e => e.stage === 'tool' && e.status === 'completed').slice(0, 12);
+            toolResultsEstimatedTokens = toolEvs.reduce((sum, e) => sum + Math.ceil(JSON.stringify(e.detail?.result?.output ?? '').length / 4), 0);
+            const lastOutput = recentTrace.find(e => e.stage === 'output' && e.detail?.result);
+            if (lastOutput?.detail?.result) {
+              const r = lastOutput.detail.result;
+              if (typeof r.steps === 'number') observedRounds = r.steps;
+              if (typeof r.observedCacheTokens === 'number') observedCacheTokens = r.observedCacheTokens;
+              if (typeof r.observedInputTokens === 'number') observedInputTokens = r.observedInputTokens;
+              if (typeof r.observedOutputTokens === 'number') observedOutputTokens = r.observedOutputTokens;
+            }
+          } catch {}
+        }
+        if (toolsSchemaEstimatedTokens > 0) {
+          components.push({
+            id: 'tools-schema',
+            name: 'Schemas de ferramentas ativas (última rodada)',
+            category: 'tools',
+            estimatedTokens: toolsSchemaEstimatedTokens,
+            protected: false
+          });
+        }
+        if (toolResultsEstimatedTokens > 0) {
+          components.push({
+            id: 'tool-results',
+            name: 'Resultados recentes de ferramentas',
+            category: 'tools',
+            estimatedTokens: toolResultsEstimatedTokens,
+            protected: false
+          });
+        }
+
         return {
           totalEstimatedTokens: planningEstimatedTokens,
           planningEstimatedTokens,
           effectiveEstimatedTokens,
           effectiveOmittedHistory,
           effectiveOmittedMemories,
+          toolsSchemaEstimatedTokens,
+          toolResultsEstimatedTokens,
+          outputReserveTokens: maxOutput,
+          observedMetrics: {
+            rounds: observedRounds,
+            inputTokens: observedInputTokens,
+            outputTokens: observedOutputTokens,
+            cacheTokens: observedCacheTokens
+          },
           components,
           warnings,
           modelCapacity: {

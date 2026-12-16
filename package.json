@@ -17,7 +17,7 @@
   "scripts": {
     "build": "tsc -b --pretty false",
     "typecheck": "tsc -b --pretty false",
-    "test": "npm run build && node --test",
+    "test": "npm run build && npm run web:build && node --test",
     "safety": "node scripts/check-git-safety.mjs",
     "schema": "node scripts/export-config-schema.mjs",
     "schema:check": "node scripts/export-config-schema.mjs --check",

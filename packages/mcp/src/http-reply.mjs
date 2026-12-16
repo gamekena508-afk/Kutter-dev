@@ -5,13 +5,23 @@ function resultFor(message, id) {
       Object.hasOwn(message, 'result') === Object.hasOwn(message, 'error')) {
     throw new Error('Invalid MCP HTTP response envelope');
   }
-  if (Object.hasOwn(message, 'error')) throw new Error('MCP error ' + (message.error?.code ?? 'unknown'));
+  if (Object.hasOwn(message, 'error')) {
+    const code = message.error?.code ?? 'unknown';
+    const detail = typeof message.error?.message === 'string' && message.error.message ? `: ${message.error.message}` : '';
+    const err = new Error(`MCP error ${code}${detail}`);
+    err.mcpCode = code;
+    err.mcpData = message.error?.data;
+    throw err;
+  }
   return message.result;
 }
 
-/** Parse the POST response. Return immediately when its correlated SSE message
- * arrives, even when the server keeps the event stream open for notifications. */
-export async function readHttpReply(response, id) {
+/**
+ * Parse a Streamable HTTP POST response (application/json or text/event-stream).
+ * Emits any server-to-client notifications arriving on the stream via `onNotification`,
+ * and returns immediately when the correlated JSON-RPC response arrives.
+ */
+export async function readHttpReply(response, id, { onNotification = null } = {}) {
   const type = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
   if (!['application/json', 'text/event-stream'].includes(type) || !response.body) {
     await response.body?.cancel();
@@ -44,7 +54,9 @@ export async function readHttpReply(response, id) {
         if (!line) {
           if (data.length && (!event || event === 'message')) {
             const message = JSON.parse(data.join('\n'));
-            if (!(message?.jsonrpc === '2.0' && typeof message.method === 'string' && !Object.hasOwn(message, 'id'))) {
+            if (message?.jsonrpc === '2.0' && typeof message.method === 'string' && !Object.hasOwn(message, 'id')) {
+              try { onNotification?.(message); } catch {}
+            } else {
               return resultFor(message, id);
             }
           }

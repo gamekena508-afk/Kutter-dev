@@ -13,7 +13,7 @@ export interface CentralConfig {
     theme: 'dark' | 'light' | 'system';
     communicationStyle: string;
     personalInstructions: string;
-    autonomyLevel: 'ask' | 'edits' | 'auto' | 'readonly';
+    autonomyLevel: 'ask' | 'edits' | 'auto';
   };
   projects: Array<{
     id: string;
@@ -513,11 +513,9 @@ export function ProjectsHubV07({
             <label className="studio-label" style={{ flex: 1 }}>
               Modo padrão
               <select value={mode} onChange={e => setMode(e.target.value)}>
-                <option value="orchestrate">Orquestrar</option>
-                <option value="execute">Executar</option>
-                <option value="plan">Planejar</option>
-                <option value="review">Revisar</option>
-                <option value="research">Pesquisar</option>
+                <option value="orchestrate">Orquestrador</option>
+                <option value="plan">Planejador</option>
+                <option value="execute">Executador</option>
               </select>
             </label>
             <label className="studio-label" style={{ flex: 1 }}>
@@ -525,8 +523,7 @@ export function ProjectsHubV07({
               <select value={permission} onChange={e => setPermission(e.target.value)}>
                 <option value="ask">Pedir permissão</option>
                 <option value="edits">Aceitar edições</option>
-                <option value="auto">Modo automático</option>
-                <option value="readonly">Somente leitura</option>
+                <option value="auto">Full permissão</option>
               </select>
             </label>
           </div>
@@ -909,8 +906,7 @@ export function SettingsV07({
                   <select value={autonomy} onChange={e => setAutonomy(e.target.value as any)}>
                     <option value="ask">Pedir permissão</option>
                     <option value="edits">Aceitar edições</option>
-                    <option value="auto">Modo automático</option>
-                    <option value="readonly">Somente leitura</option>
+                    <option value="auto">Full permissão</option>
                   </select>
                 </label>
               </div>
@@ -1068,27 +1064,24 @@ export function SettingsV07({
                 Modo da sessão
                 <select
                   value={execution.mode}
-                  disabled={working || executionSaving}
+                  disabled={working}
                   onChange={e => onExecutionChange({ ...execution, mode: e.target.value })}
                 >
-                  <option value="orchestrate">Orquestrar</option>
-                  <option value="execute">Executar</option>
-                  <option value="plan">Planejar</option>
-                  <option value="review">Revisar</option>
-                  <option value="research">Pesquisar</option>
+                  <option value="orchestrate">Orquestrador</option>
+                  <option value="plan">Planejador</option>
+                  <option value="execute">Executador</option>
                 </select>
               </label>
               <label className="studio-label">
                 Permissões da sessão
                 <select
                   value={execution.permission}
-                  disabled={working || executionSaving}
+                  disabled={working}
                   onChange={e => onExecutionChange({ ...execution, permission: e.target.value })}
                 >
                   <option value="ask">Pedir permissão</option>
                   <option value="edits">Aceitar edições</option>
-                  <option value="auto">Modo automático</option>
-                  <option value="readonly">Somente leitura</option>
+                  <option value="auto">Full permissão</option>
                 </select>
               </label>
               <p className="studio-caption">

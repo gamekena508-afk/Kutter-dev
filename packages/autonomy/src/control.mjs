@@ -10,6 +10,7 @@ const checkId = (id) => { if (typeof id !== 'string' || !idPattern.test(id)) thr
 const compact = (value) => { const str=JSON.stringify(value); if(!str || str.length>40000 || /"(?:api[_-]?key|authorization|password|secret|token)"\s*:/i.test(str)) throw new Error('Sensitive/large payload rejected');return str; };
 const within = (root,p) => { const rel=relative(root.toLowerCase(),p.toLowerCase());return rel===''||(!rel.startsWith('..'+sep)&&rel!=='..'&&!isAbsolute(rel)); };
 const overlapping = (a,b) => a===b||a.startsWith(b+sep)||b.startsWith(a+sep);
+const isReadonlyAdapter = (adapter) => adapter === 'subagent-investigator' || adapter === 'subagent-reviewer' || adapter === 'noni-readonly';
 
 /** Durable mission/job state; never auto-resubmits external operations after crash. */
 export class MissionLedger {
@@ -61,12 +62,18 @@ export class MissionLedger {
     this.db.exec('BEGIN IMMEDIATE');
     try {
       const rows=this.jobs(missionId);
-      const active=this.db.prepare("SELECT resource FROM jobs WHERE state IN ('running','interrupted')").all().map(x=>x.resource.toLowerCase());
+      const active=this.db.prepare("SELECT resource, adapter FROM jobs WHERE state IN ('running','interrupted')").all();
       if(active.length >= this.maxConcurrent){this.db.exec('COMMIT');return null;}
       for(const j of rows) {
         if(j.state!=='ready') continue;
         if(j.dependsOn.some(dep=>rows.find(x=>x.id===dep)?.state!=='accepted'))continue;
-        if(active.some(r=>overlapping(j.resource.toLowerCase(),r)))continue;
+        const jReadonly = isReadonlyAdapter(j.adapter);
+        const conflicts = active.some(a => {
+          if (!overlapping(j.resource.toLowerCase(), a.resource.toLowerCase())) return false;
+          // Concurrent read-only investigators/reviewers may share workspace; any non-readonly job locks exclusively.
+          return !(jReadonly && isReadonlyAdapter(a.adapter));
+        });
+        if(conflicts)continue;
         this.db.prepare("UPDATE jobs SET state='running',attempt=attempt+1,updated_at=? WHERE id=? AND state='ready'").run(new Date().toISOString(),j.id);
         this.emit(missionId,j.id,'started',{adapter:j.adapter,attempt:j.attempt+1});
         this.db.exec('COMMIT');return {...j,state:'running',attempt:j.attempt+1};

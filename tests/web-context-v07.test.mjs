@@ -427,7 +427,7 @@ test('Multi-provider thinkingLevels: NoniClient exposes explicit thinkingLevels 
     })
   });
   try {
-    const client = new NoniClient(undefined,{catalogPath:new URL('./fixtures/catalog.json',import.meta.url)});
+    const client = new NoniClient();
     const models = await client.models({ fresh: true });
     assert.deepEqual(models.find(m => m.id === 'gemini/gemini-3-flash-preview').effortLevels, ['minimal', 'low', 'medium', 'high']);
     assert.deepEqual(models.find(m => m.id === 'nvidia/moonshotai/kimi-k3.1-pro').effortLevels, ['low', 'medium', 'high', 'max']);

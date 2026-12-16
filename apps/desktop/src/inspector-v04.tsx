@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Icon } from './icons';
+import { describeObservedToolFailure, observedToolErrorCode } from './live-agent-events';
 import { type InspectorFilterState, DEFAULT_INSPECTOR_FILTERS } from './persistence-v07';
 import './inspector-v04.css';
 
@@ -9,8 +10,13 @@ export type TraceEvent = {
   seq: number;
   at: string;
   stage: string;
+  eventType?: string;
+  runId?: string | null;
+  callId?: string | null;
   origin: string;
   status: string;
+  settledStatus?: string | null;
+  settledAt?: string | null;
   durationMs: number | null;
   detail: { input?: any; result?: any; error?: any };
 };
@@ -73,10 +79,12 @@ const tabs: { id: Tab; label: string; icon: React.ReactNode }[] = [
 ];
 
 const names: Record<string, string> = {
+  run: 'Ciclo de execução',
   context: 'Montagem de contexto',
   skill: 'Ativação de Skill',
   permission: 'Permissões',
   tool: 'Ferramenta',
+  process: 'Processo local',
   model: 'Requisição ao modelo',
   output: 'Resposta recebida',
   error: 'Erro de execução',
@@ -85,11 +93,37 @@ const names: Record<string, string> = {
   criticism: 'Crítica',
   learning: 'Aprendizado',
   artifact: 'Arquivo visualizado',
-  prompt: 'Prompt editado'
+  prompt: 'Prompt editado',
+  mcp: 'MCP',
+  goal: 'Objetivo (/goal)'
 };
 
 export function eventLabel(ev: TraceEvent) {
   const path = ev.detail?.input?.path ?? ev.detail?.input?.args?.path;
+  if (ev.stage === 'run') {
+    return ev.eventType === 'run.end' ? 'Fim do ciclo (run.end)' : 'Início do ciclo (run.started)';
+  }
+  if (ev.stage === 'process') {
+    const code = ev.detail?.result?.exitCode;
+    return `${ev.detail?.input?.name ?? 'Processo'} · exit ${code ?? 'N/D'}`;
+  }
+  if (ev.stage === 'permission') {
+    if (ev.eventType === 'permission.changed') {
+      const m = ev.detail?.result?.mode ?? ev.detail?.input?.mode;
+      const p = ev.detail?.result?.permission ?? ev.detail?.input?.permission;
+      const rev = ev.detail?.result?.revision;
+      return `Política alterada · ${m}/${p}${rev ? ` (rev ${rev})` : ''}`;
+    }
+    if (ev.eventType === 'tool.validated') {
+      const dec = ev.detail?.result?.decision;
+      return `Decisão (${dec ?? ev.status}) · ${ev.detail?.input?.name ?? 'ferramenta'}`;
+    }
+    return `Permissões · ${ev.detail?.input?.name ?? ev.eventType ?? ev.status}`;
+  }
+  if (ev.stage === 'goal') {
+    const kind = ev.detail?.input?.type || ev.detail?.input?.command || ev.detail?.input?.action || 'atualização';
+    return `Objetivo (/goal) · ${kind}`;
+  }
   if (ev.stage === 'artifact') {
     const phase = ev.detail?.result?.phase;
     return (
@@ -105,7 +139,7 @@ export function eventLabel(ev: TraceEvent) {
 }
 
 function redactText(value: string): string {
-  return value.replace(/(sk-[A-Za-z0-9]{12,}|AIza[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|Bearer\s+[A-Za-z0-9._-]{12,})/gi, '[REDACTED]');
+  return value.replace(/((?:sk|rk|pk)[-_][A-Za-z0-9]{12,}|AIza[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|Bearer\s+[A-Za-z0-9._-]{12,})/gi, '[REDACTED]');
 }
 
 function CodeView({ value, diff = false, highlight = '' }: { value: string; diff?: boolean; highlight?: string }) {
@@ -173,14 +207,30 @@ function Detail({ label, value }: { label: string; value: any }) {
   );
 }
 
+function traceStatusLabel(ev: TraceEvent): string {
+  if (ev.stage !== 'tool' && ev.stage !== 'permission') return ev.status;
+  const result = ev.detail?.result;
+  const reason = result?.reason ?? ev.detail?.error;
+  const code = result?.errorCode ?? result?.reasonCode;
+  const rawStatus = result?.status === 'policy_denied' ? result.status : ev.status;
+  return describeObservedToolFailure(rawStatus, observedToolErrorCode(
+    ev.detail?.input?.name ?? '', rawStatus,
+    typeof code === 'string' ? code : null,
+    typeof reason === 'string' ? reason : null
+  )) ?? ev.status;
+}
+
 function matchesCategory(ev: TraceEvent, category: InspectorFilterState['category']): boolean {
   if (category === 'all') return true;
-  if (category === 'tool') return ev.stage === 'tool' || ev.stage === 'artifact';
-  if (category === 'agent') return ev.stage === 'agent';
+  if (category === 'tool') return ev.stage === 'tool' || ev.stage === 'process' || ev.stage === 'artifact';
+  if (category === 'agent') return ev.stage === 'agent' || ev.stage === 'criticism';
   if (category === 'context') return ev.stage === 'context' || ev.stage === 'memory' || ev.stage === 'prompt';
   if (category === 'skill') return ev.stage === 'skill';
+  if (category === 'permission') return ev.stage === 'permission';
+  if (category === 'goal') return ev.stage === 'goal';
+  if (category === 'mcp') return ev.stage === 'mcp';
   if (category === 'error') return ev.stage === 'error' || ev.status === 'failed' || ev.status === 'denied';
-  if (category === 'test') return ev.stage === 'tool' && String(ev.detail?.input?.name || '').includes('test');
+  if (category === 'test') return (ev.stage === 'tool' || ev.stage === 'process') && String(ev.detail?.input?.name || '').includes('test');
   return true;
 }
 
@@ -212,6 +262,10 @@ export function InspectorV04({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [events, setEvents] = useState<TraceEvent[]>([]);
+  const [hasMoreEvents, setHasMoreEvents] = useState(false);
+  const [nextBeforeSeq, setNextBeforeSeq] = useState<number | null>(null);
+  const [totalEvents, setTotalEvents] = useState(0);
+  const [policyState, setPolicyState] = useState<any>(null);
   const [localExpanded, setLocalExpanded] = useState<Record<string, boolean>>({});
   const [localFilters, setLocalFilters] = useState<InspectorFilterState>({ ...DEFAULT_INSPECTOR_FILTERS });
   const [context, setContext] = useState<any>(null);
@@ -237,7 +291,12 @@ export function InspectorV04({
   const [inspectStatus, setInspectStatus] = useState('Nenhum evento ainda.');
 
   // Browser / Computer Use inside Inspector (V07-15)
-  const [webUrl, setWebUrl] = useState('http://127.0.0.1:1420/');
+  const [webUrl, setWebUrl] = useState(() => {
+    const location = window.location;
+    return location.protocol === 'http:' && location.hostname === '127.0.0.1'
+      ? new URL('/', location.origin).href
+      : '';
+  });
   const [webSelector, setWebSelector] = useState('');
   const [pointX, setPointX] = useState('100');
   const [pointY, setPointY] = useState('100');
@@ -274,9 +333,17 @@ export function InspectorV04({
     setError('');
     try {
       if (active === 'execution' && sessionId) {
-        const result = await rpc('inspector.events', { sessionId, limit: 200 });
-        setEvents(result);
-        setInspectStatus(result.length ? result.length + ' eventos registrados' : 'Nenhum evento registrado para esta sessão.');
+        const [page, execSt] = await Promise.all([
+          rpc('inspector.eventsPage', { sessionId, limit: 200 }),
+          rpc('sessions.executionState', { sessionId }).catch(() => null)
+        ]);
+        const items: TraceEvent[] = Array.isArray(page?.items) ? page.items : [];
+        setEvents(items);
+        setHasMoreEvents(Boolean(page?.hasMore));
+        setNextBeforeSeq(typeof page?.nextBeforeSeq === 'number' ? page.nextBeforeSeq : null);
+        setTotalEvents(typeof page?.total === 'number' ? page.total : items.length);
+        setPolicyState(execSt);
+        setInspectStatus(items.length ? `${items.length}/${page?.total ?? items.length} eventos registrados` : 'Nenhum evento registrado para esta sessão.');
       }
       if (active === 'context') {
         const reqSeq = ++contextSeqRef.current;
@@ -446,22 +513,52 @@ export function InspectorV04({
     return [...map.entries()];
   }, [filteredEvents, filters.groupBy]);
 
-  function exportEvents(format: 'txt' | 'json') {
-    const sanitized = filteredEvents.map(ev => ({
-      ...ev,
-      detail: JSON.parse(redactText(JSON.stringify(ev.detail || {})))
-    }));
-    const payload =
-      format === 'json'
-        ? JSON.stringify({ exportedAt: new Date().toISOString(), sessionId, count: sanitized.length, events: sanitized }, null, 2)
-        : sanitized
-            .map(
-              ev =>
-                `[${formatTime(ev.at)}] ${ev.stage.toUpperCase()} (${ev.status}) ${eventLabel(ev)} · origin=${ev.origin}` +
-                (ev.durationMs != null ? ` · ${ev.durationMs}ms` : '') +
-                (ev.detail?.error ? `\n  ERROR: ${redactText(String(ev.detail.error))}` : '')
-            )
-            .join('\n');
+  async function loadMoreEvents() {
+    if (!sessionId || !hasMoreEvents || nextBeforeSeq == null || loading) return;
+    setLoading(true);
+    setError('');
+    try {
+      const page = await rpc('inspector.eventsPage', { sessionId, limit: 100, beforeSeq: nextBeforeSeq });
+      const older: TraceEvent[] = Array.isArray(page?.items) ? page.items : [];
+      setEvents(prev => {
+        const seen = new Set(prev.map(x => x.id));
+        return [...prev, ...older.filter(x => !seen.has(x.id))];
+      });
+      setHasMoreEvents(Boolean(page?.hasMore));
+      setNextBeforeSeq(typeof page?.nextBeforeSeq === 'number' ? page.nextBeforeSeq : null);
+      if (typeof page?.total === 'number') setTotalEvents(page.total);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function exportEvents(format: 'txt' | 'json') {
+    let payload = '';
+    if (sessionId) {
+      try {
+        const res = await rpc('inspector.export', { sessionId, format, limit: 200, query: filters.query || '' });
+        if (typeof res?.content === 'string') payload = res.content;
+      } catch {}
+    }
+    if (!payload) {
+      const sanitized = filteredEvents.map(ev => ({
+        ...ev,
+        detail: JSON.parse(redactText(JSON.stringify(ev.detail || {})))
+      }));
+      payload =
+        format === 'json'
+          ? JSON.stringify({ exportedAt: new Date().toISOString(), sessionId, count: sanitized.length, events: sanitized }, null, 2)
+          : sanitized
+              .map(
+                ev =>
+                  `[${formatTime(ev.at)}] ${ev.eventType || ev.stage.toUpperCase()} (${ev.status}) ${eventLabel(ev)} · origin=${ev.origin}` +
+                  (ev.durationMs != null ? ` · ${ev.durationMs}ms` : '') +
+                  (ev.detail?.error ? `\n  ERROR: ${redactText(String(ev.detail.error))}` : '')
+              )
+              .join('\n');
+    }
     const blob = new Blob([payload], { type: format === 'json' ? 'application/json;charset=utf-8' : 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -621,15 +718,32 @@ export function InspectorV04({
               />
             ) : (
               <>
+                {policyState && (
+                  <div className="context-piece" data-policy-banner="1">
+                    <strong>
+                      Política efetiva (rev {policyState.revision ?? 1}): {policyState.effective?.modeLabel || policyState.mode} ·{' '}
+                      {policyState.effective?.permissionLabel || policyState.permission}
+                    </strong>
+                    <small>
+                      {policyState.effective?.effectiveReadOnly
+                        ? 'Somente leitura efetivo. Alterações e execução estão suspensas.'
+                        : `Permissão efetiva: ${policyState.effective?.effectivePermission || policyState.permission}`}
+                    </small>
+                  </div>
+                )}
+
                 <div className="v07-cli-controls">
                   <div className="v07-cli-chips" role="group" aria-label="Filtros de eventos">
                     {(
                       [
                         ['all', 'Tudo'],
                         ['tool', 'Ferramentas'],
+                        ['permission', 'Política'],
                         ['agent', 'Agentes'],
                         ['context', 'Contexto'],
                         ['skill', 'Skills'],
+                        ['goal', 'Goal'],
+                        ['mcp', 'MCP'],
                         ['error', 'Erros'],
                         ['test', 'Testes']
                       ] as const
@@ -661,13 +775,13 @@ export function InspectorV04({
                     </select>
                   </div>
                   <div className="v07-cli-row">
-                    <button onClick={() => exportEvents('txt')}>Exportar TXT</button>
-                    <button onClick={() => exportEvents('json')}>Exportar JSON</button>
+                    <button onClick={() => void exportEvents('txt')}>Exportar TXT</button>
+                    <button onClick={() => void exportEvents('json')}>Exportar JSON</button>
                     <button onClick={() => setFilters({ autoScroll: !filters.autoScroll })}>
                       {filters.autoScroll ? 'Rolagem auto: ON' : 'Rolagem auto: PAUSADA'}
                     </button>
                     <small style={{ marginLeft: 'auto', opacity: 0.75 }}>
-                      {filteredEvents.length}/{events.length} eventos
+                      {filteredEvents.length}/{totalEvents || events.length} eventos
                     </small>
                   </div>
                 </div>
@@ -687,13 +801,15 @@ export function InspectorV04({
                             <span style={{ flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {eventLabel(ev)}
                             </span>
-                            <span className={'event-status ' + ev.status}>{ev.status}</span>
+                            <span className={'event-status ' + ev.status}>{traceStatusLabel(ev)}</span>
                           </button>
                           {isOpen && (
                             <div className="v07-event-body">
                               <div className="event-metadata">
-                                Origem: {ev.origin} · {formatDate(ev.at)} ·{' '}
+                                #{ev.seq} · {ev.eventType || ev.stage} · Origem: {ev.origin} · {formatDate(ev.at)} ·{' '}
                                 {ev.durationMs == null ? 'Duração não medida' : ev.durationMs + ' ms'}
+                                {ev.runId ? ` · run=${ev.runId.slice(0, 12)}` : ''}
+                                {ev.callId ? ` · call=${ev.callId.slice(0, 14)}` : ''}
                               </div>
                               <Detail label="Entrada observável" value={ev.detail?.input} />
                               <Detail label="Resultado observado" value={ev.detail?.result} />
@@ -723,6 +839,12 @@ export function InspectorV04({
                     })}
                   </div>
                 ))}
+
+                {hasMoreEvents && (
+                  <button className="inspector-quiet-btn" disabled={loading} onClick={() => void loadMoreEvents()}>
+                    {loading ? 'Carregando…' : 'Carregar eventos anteriores'}
+                  </button>
+                )}
 
                 {unreadEvents > 0 && (
                   <div className="v07-scroll-banner" role="status">

@@ -233,7 +233,9 @@ function PromptStudio({ rpc, sessionId, workspace, models, model, onChange }: Pr
 }
 
 function SkillStudioView({ rpc, sessionId, workspace, onChange }: Props) {
-  const [data, setData] = useState<{ authorial: any[]; evolution: any[] }>({ authorial: [], evolution: [] });
+  const [data, setData] = useState<{ authorial: any[]; evolution: any[]; discovered: any[] }>({ authorial: [], evolution: [], discovered: [] });
+  const [discovered, setDiscovered] = useState<any>(null);
+  const [loadedReference, setLoadedReference] = useState<any>(null);
   const [id, setId] = useState('');
   const [source, setSource] = useState('user-authorial');
   const [search, setSearch] = useState('');
@@ -267,6 +269,8 @@ function SkillStudioView({ rpc, sessionId, workspace, onChange }: Props) {
   }, [sessionId, workspace]);
 
   function pick(item: any, origin: string) {
+    setDiscovered(null);
+    setLoadedReference(null);
     setRevisionData(item);
     setSource(origin);
     setId(item.id);
@@ -279,6 +283,8 @@ function SkillStudioView({ rpc, sessionId, workspace, onChange }: Props) {
   }
 
   function reset() {
+    setDiscovered(null);
+    setLoadedReference(null);
     setRevisionData(null);
     setSource('user-authorial');
     setId('');
@@ -335,6 +341,12 @@ function SkillStudioView({ rpc, sessionId, workspace, onChange }: Props) {
                 </small>
               </button>
             ))}
+          <small>DESCOBERTAS</small>
+          {(data.discovered || []).filter(x => x.id.includes(search.toLowerCase())).map(x => (
+            <button key={'discovered-' + x.id} className={discovered?.id === x.id ? 'active' : ''} onClick={() => { setDiscovered(x); setLoadedReference(null); setId(x.id); }}>
+              {x.id}<small>{x.description}</small>
+            </button>
+          ))}
           <small>EVOLUTION</small>
           {data.evolution
             .filter(x => x.id.includes(search.toLowerCase()))
@@ -354,6 +366,20 @@ function SkillStudioView({ rpc, sessionId, workspace, onChange }: Props) {
         </nav>
 
         <section className="studio-detail">
+          {discovered ? (
+            <>
+              <h3>{discovered.id}</h3>
+              <p>{discovered.description}</p>
+              <p className="studio-caption">Skill descoberta em arquivos. O carregamento não altera permissões.</p>
+              <button disabled={busy} onClick={() => void act(async () => { const loaded = await rpc('skills.load', { ...scope, name: discovered.id }); setLoadedReference({ label: 'SKILL.md', content: loaded.body }); })}>Ler SKILL.md</button>
+              <h4>Referências disponíveis</h4>
+              {(discovered.references || []).map((ref: any) => (
+                <button key={ref.path} className="studio-history" disabled={busy} onClick={() => void act(async () => { const loaded = await rpc('skills.load', { ...scope, name: discovered.id, reference: ref.path }); setLoadedReference({ label: ref.path, content: loaded.content }); })}>{ref.path}</button>
+              ))}
+              {!(discovered.references || []).length && <p className="studio-caption">Nenhuma referência disponível.</p>}
+              {loadedReference && <><h4>{loadedReference.label}</h4><pre className="v05-code">{loadedReference.content}</pre></>}
+            </>
+          ) : (<>
           <h3>{id || 'Nova Skill autoral'}</h3>
           <div className="metrics-grid">
             <div className="metric">
@@ -483,6 +509,7 @@ function SkillStudioView({ rpc, sessionId, workspace, onChange }: Props) {
             </details>
           ))}
           {!skillEvents.length && <p className="studio-caption">Sem ativações registradas na sessão atual.</p>}
+          </>)}
         </section>
       </div>
     </div>
@@ -509,6 +536,11 @@ function AgentStudioView({ rpc, sessionId, workspace, models, model, onChange }:
   const [route, setRoute] = useState(model);
   const [critic, setCritic] = useState('');
   const [tasks, setTasks] = useState('');
+  const [taskOptions, setTaskOptions] = useState<Record<number, { role: string; resource: string; profileId: string }>>({});
+  const taskLines = tasks.split('\n').map(t => t.trim()).filter(Boolean);
+  function updateTaskOption(index: number, patch: Partial<{ role: string; resource: string; profileId: string }>) {
+    setTaskOptions(prev => ({ ...prev, [index]: { ...(prev[index] || { role: 'investigator', resource: '.', profileId: '' }), ...patch } }));
+  }
   const [criterion, setCriterion] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -622,8 +654,7 @@ function AgentStudioView({ rpc, sessionId, workspace, models, model, onChange }:
                 <select value={pPermission} onChange={e => setPPermission(e.target.value)}>
                   <option value="ask">Pedir permissão</option>
                   <option value="edits">Aceitar edições</option>
-                  <option value="auto">Modo automático</option>
-                  <option value="readonly">Somente leitura</option>
+                  <option value="auto">Full permissão</option>
                 </select>
               </label>
               <label className="studio-label" style={{ width: 110 }}>
@@ -724,6 +755,24 @@ function AgentStudioView({ rpc, sessionId, workspace, models, model, onChange }:
                     Tarefas (uma por linha, dependência sequencial)
                     <textarea aria-label="Tarefas" value={tasks} onChange={e => setTasks(e.target.value)} rows={5} />
                   </label>
+                  {taskLines.map((task, i) => (
+                    <fieldset key={i} className="studio-detail">
+                      <legend>Tarefa {i + 1} · {task}</legend>
+                      <label className="studio-label">Papel
+                        <select aria-label={'Papel da tarefa ' + (i + 1)} value={taskOptions[i]?.role || 'investigator'} onChange={e => updateTaskOption(i, { role: e.target.value })}>
+                          <option value="investigator">Investigador</option><option value="executor">Executor</option><option value="reviewer">Revisor</option>
+                        </select>
+                      </label>
+                      <label className="studio-label">Recurso relativo ao projeto
+                        <input aria-label={'Recurso da tarefa ' + (i + 1)} value={taskOptions[i]?.resource ?? '.'} onChange={e => updateTaskOption(i, { resource: e.target.value })} />
+                      </label>
+                      <label className="studio-label">Perfil
+                        <select aria-label={'Perfil da tarefa ' + (i + 1)} value={taskOptions[i]?.profileId || ''} onChange={e => updateTaskOption(i, { profileId: e.target.value })}>
+                          <option value="">Sem perfil específico</option>{profiles.filter(p => p.enabled !== false).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                        </select>
+                      </label>
+                    </fieldset>
+                  ))}
                   <label className="studio-label">
                     Critério de aceite
                     <textarea aria-label="Critério de aceite" value={criterion} onChange={e => setCriterion(e.target.value)} rows={3} />
@@ -741,7 +790,7 @@ function AgentStudioView({ rpc, sessionId, workspace, models, model, onChange }:
                             .split('\n')
                             .map(t => t.trim())
                             .filter(Boolean)
-                            .map((task, i) => ({ task, dependsOn: i ? [i - 1] : [], criterion: criterion.trim() || undefined }))
+                            .map((task, i) => ({ task, dependsOn: i ? [i - 1] : [], criterion: criterion.trim() || undefined, role: taskOptions[i]?.role || 'investigator', resource: taskOptions[i]?.resource?.trim() || '.', ...(taskOptions[i]?.profileId ? { profileId: taskOptions[i].profileId } : {}) }))
                         });
                         setSelectedMission(result.id);
                       })
@@ -771,7 +820,7 @@ function AgentStudioView({ rpc, sessionId, workspace, models, model, onChange }:
                         {i + 1}. {j.task}
                       </strong>
                       <small>
-                        {j.state} · tentativa {j.attempt}
+                        {j.state} · tentativa {j.attempt} · {j.meta?.role || 'investigator'} · {j.meta?.resourceRel || '.'}{j.meta?.profileId ? ' · perfil ' + j.meta.profileId : ''}
                       </small>
                       {j.result && (
                         <details>
