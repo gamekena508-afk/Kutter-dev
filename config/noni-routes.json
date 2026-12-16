@@ -1,5 +1,68 @@
 {
   "schemaVersion": 1,
   "description": "Empty by default. Live models are discovered from the configured local router. Optional user catalog is external to source.",
-  "providers": []
+  "providers": [
+    {
+      "id": "openrouter",
+      "label": "OpenRouter",
+      "models": [
+        {
+          "id": "openrouter/nvidia/nemotron-3.5-lightning:free",
+          "label": "nvidia/nemotron-3.5-lightning:free",
+          "auditStatus": "WORKS",
+          "context": 128000,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "openrouter/recursive/flint-v1.1:free",
+          "label": "recursive/flint-v1.1:free",
+          "auditStatus": "WORKS",
+          "context": null,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "openrouter/liquid/lfm-3-1.7b:free",
+          "label": "liquid/lfm-3-1.7b:free",
+          "auditStatus": "WORKS",
+          "context": null,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3.5-super-vl:free",
+          "label": "nvidia/nemotron-3.5-super-vl:free",
+          "auditStatus": "WORKS",
+          "context": null,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "openrouter/z-ai/glm-5.3:free",
+          "label": "z-ai/glm-5.3:free",
+          "auditStatus": "WORKS",
+          "context": null,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
+          "label": "nvidia/nemotron-3-ultra-550b-a55b:free",
+          "auditStatus": "WORKS",
+          "context": null,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        },
+        {
+          "id": "openrouter/nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+          "label": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+          "auditStatus": "WORKS",
+          "context": null,
+          "thinkingFormat": null,
+          "effortLevelsVerified": []
+        }
+      ]
+    }
+  ]
 }
